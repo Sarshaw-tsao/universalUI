@@ -1,0 +1,56 @@
+# 協定筆記
+
+三層協定，兩種 CRC，不要混用。
+
+## 1. MSP（PC -> FC，115200）
+
+Frame: `$M< size cmd payload xor_checksum`，回覆 `$M> ...`。
+握手順序：MSP_API_VERSION(1) → MSP_FC_VARIANT(2) →
+MSP_FC_VERSION(3) → MSP_BOARD_INFO(4) → MSP_SET_4WAY_IF(245)。
+SET_4WAY_IF 回覆 payload[0] = ESC 數量，之後鏈路改講 4-way。
+
+## 2. BLHeli 4-way（PC <-> FC，FC 以 19200 轉發給 ESC）
+
+Request:  `2F cmd addr_hi addr_lo param_len params... crc_hi crc_lo`
+Response: `2E cmd addr_hi addr_lo param_len params... ack crc_hi crc_lo`
+param_len 0 = 256（但 write ack 的空 params 也是 0，靠 CRC 判別）。
+CRC = CRC-16/XMODEM（poly 0x1021, init 0），big-endian。
+
+主要指令：InterfaceTestAlive 0x30、ProtocolGetVersion 0x31、
+InterfaceGetName 0x32、InterfaceExit 0x34、DeviceReset 0x35、
+DeviceInitFlash 0x37（param = ESC index，回 deviceInfo）、
+DevicePageErase 0x39、DeviceRead 0x3A（param = [length]）、
+DeviceWrite 0x3B（params = data）。
+
+ACK：0x00 OK；0x0F ACK_D_GENERAL_ERROR 是 **FC 4-way 介面自己**
+在 ESC 無有效回應時產生的，不是 ESC bootloader 的 byte
+（2026-12-24 實測確認；bootloader 的 BAD_ACK 是 0xC1）。
+
+FC 對 ESC 的 PROG_FLASH ACK 窗口約 40ms（Betaflight BL_WriteFlash
+20×2ms）。erase+program 超窗時 FC 會 retry，ESC 端對相同資料
+重寫必須立即 ACK（AM32 bootloader 已如此）；PC 端 timeout 放寬、
+DeviceWrite 失敗以相同資料重試（冪等）。
+
+## 3. ESC bootloader 單線（Direct 模式，19200，idle high）
+
+- BootInit：12×0x00, 0x0D, "BLHeli", 0xF4, 0x7D
+  → deviceInfo 9 bytes：`'4','7','1',pin_code,flash_size_code,
+  0x06,0x06,protocol_version,0x30`
+  例：FRDM-MCXA174 P1_6 = `34 37 31 16 15 06 06 03 30`
+  （signature 0x1506 = NXP 64K layout）
+- SET_ADDRESS：`FF 00 addr_hi addr_lo crc` → ACK 0x30
+  magic：0x20 EEPROM、0x21 file name、0x22 continue、0x23 devinfo
+- READ：`03 len crc` → `data crc_lo crc_hi 0x30`（len 0 = 256）
+- SET_BUFFER：`FE 00 hi len crc`（無 ACK；hi=1 表示 256）
+  之後送 payload+CRC → ACK，再 PROG_FLASH `01 00 crc` → ACK
+- ERASE_FLASH：`02 00 crc` → ACK
+- RUN：`00 00 00 00` 啟動 app
+- CRC = bootloader CRC16（reflected poly 0xA001, init 0），
+  little-endian。與 4-way 的 XMODEM CRC 不同。
+
+devinfo struct（magic 0x23 讀取）：magic1 0x5925E3DA、
+magic2 0x4EB863D9（LE u32）、deviceInfo 9B、length、address_shift、
+firmware_start/filename_start/eeprom_start/tune_start（LE u16，
+已 shift 的 protocol address）。
+
+64K 原生 layout：app 0x4000、file name 0xDFE0、EEPROM 0xE000。

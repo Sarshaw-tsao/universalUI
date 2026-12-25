@@ -1,0 +1,93 @@
+"""Minimal MSP v1 client, only what ESC passthrough needs.
+
+Frame: '$' 'M' '<' size cmd payload... xor_checksum
+Reply: '$' 'M' '>' size cmd payload... xor_checksum
+"""
+
+MSP_API_VERSION = 1
+MSP_FC_VARIANT = 2
+MSP_FC_VERSION = 3
+MSP_BOARD_INFO = 4
+MSP_BUILD_INFO = 5
+MSP_SET_4WAY_IF = 245
+
+
+class MspError(Exception):
+    pass
+
+
+def build_frame(cmd: int, payload: bytes = b"") -> bytes:
+    body = bytes([len(payload), cmd]) + payload
+    chk = 0
+    for b in body:
+        chk ^= b
+    return b"$M<" + body + bytes([chk])
+
+
+class MspClient:
+    def __init__(self, transport, log=lambda msg: None):
+        self.t = transport
+        self.log = log
+
+    def request(self, cmd: int, payload: bytes = b"", timeout: float = 2.0) -> bytes:
+        self.t.reset_input()
+        self.t.write(build_frame(cmd, payload))
+        buf = bytearray()
+        # Read until a complete, checksum-valid reply for cmd arrives.
+        while True:
+            chunk = self.t.read(64, timeout)
+            if not chunk:
+                raise MspError(f"MSP cmd {cmd}: no reply (timeout)")
+            buf += chunk
+            parsed = self._try_parse(buf, cmd)
+            if parsed is not None:
+                return parsed
+            if len(buf) > 4096:
+                raise MspError(f"MSP cmd {cmd}: garbage reply {bytes(buf[:32]).hex()}")
+
+    @staticmethod
+    def _try_parse(buf: bytearray, want_cmd: int):
+        # Find '$M>' or '$M!' (error) header, tolerate leading garbage.
+        for i in range(len(buf) - 4):
+            if buf[i:i + 2] == b"$M" and buf[i + 2] in (0x3E, 0x21):  # '>' '!'
+                size = buf[i + 3]
+                cmd = buf[i + 4]
+                end = i + 5 + size
+                if len(buf) < end + 1:
+                    return None  # incomplete, wait for more
+                chk = 0
+                for b in buf[i + 3:end]:
+                    chk ^= b
+                if chk != buf[end]:
+                    continue  # bad checksum, keep scanning
+                if buf[i + 2] == 0x21:
+                    raise MspError(f"MSP cmd {cmd}: FC returned error")
+                if cmd == want_cmd:
+                    return bytes(buf[i + 5:end])
+        return None
+
+    def handshake(self) -> dict:
+        """Identify the FC, then switch it into 4-way ESC passthrough.
+
+        Returns dict with fc info and esc_count from MSP_SET_4WAY_IF.
+        After this call the serial link speaks 4-way frames, not MSP.
+        """
+        info = {}
+        api = self.request(MSP_API_VERSION)
+        if len(api) >= 3:
+            info["msp_api"] = f"{api[1]}.{api[2]}"
+        variant = self.request(MSP_FC_VARIANT)
+        info["fc_variant"] = variant.decode("ascii", "replace")
+        ver = self.request(MSP_FC_VERSION)
+        if len(ver) >= 3:
+            info["fc_version"] = f"{ver[0]}.{ver[1]}.{ver[2]}"
+        try:
+            board = self.request(MSP_BOARD_INFO)
+            info["board"] = board[:4].decode("ascii", "replace")
+        except MspError:
+            pass
+        reply = self.request(MSP_SET_4WAY_IF)
+        info["esc_count"] = reply[0] if reply else 0
+        self.log(f"FC {info.get('fc_variant')} {info.get('fc_version')} "
+                 f"board={info.get('board')} ESC count={info['esc_count']}")
+        return info

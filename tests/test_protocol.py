@@ -1,0 +1,200 @@
+"""Protocol tests with a simulated FC (MSP + 4-way) and ESC bootloader.
+No hardware needed: python -m unittest discover -s tests
+"""
+
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+from universal_ui import esc as esc_mod
+from universal_ui.crc import crc16_bootloader, crc16_xmodem
+from universal_ui.direct import DirectClient
+from universal_ui.fourway import FourWayClient, build_frame as fw_frame
+from universal_ui.hexfile import parse_intel_hex
+from universal_ui.msp import MspClient, build_frame as msp_frame
+
+
+class FakeTransport:
+    """Scripted request/response transport."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.rx = bytearray()
+        self.sent = []
+
+    def write(self, data):
+        self.sent.append(bytes(data))
+        self.rx += self.handler(bytes(data))
+
+    def read(self, n, timeout):
+        out = bytes(self.rx[:n])
+        del self.rx[:n]
+        return out
+
+    def reset_input(self):
+        self.rx.clear()
+
+
+def msp_reply(cmd, payload):
+    body = bytes([len(payload), cmd]) + payload
+    chk = 0
+    for b in body:
+        chk ^= b
+    return b"$M>" + body + bytes([chk])
+
+
+def fourway_reply(cmd, address, params, ack=0):
+    frame = bytes([0x2E, cmd, address >> 8, address & 0xFF,
+                   len(params) & 0xFF]) + params + bytes([ack])
+    crc = crc16_xmodem(frame)
+    return frame + bytes([crc >> 8, crc & 0xFF])
+
+
+class FakeEsc:
+    """64K-layout AM32 ESC behind a fake FC."""
+
+    def __init__(self):
+        self.flash = bytearray([0xFF] * 0x10000)
+        devinfo = struct.pack("<II", esc_mod.DEVINFO_MAGIC1, esc_mod.DEVINFO_MAGIC2)
+        devinfo += bytes([0x34, 0x37, 0x31, 0x16, 0x15, 0x06, 0x06, 0x03, 0x30])
+        devinfo += bytes([27, 0]) + struct.pack("<HHHH", 0x4000, 0xDFE0, 0xE000, 0xE030)
+        self.devinfo = devinfo
+        self.flash[0xDFE0:0xDFE0 + 8] = b"FRDM_A174"[:8]
+        self.continue_addr = 0
+
+    def resolve(self, address):
+        return {0x20: 0xE000, 0x21: 0xDFE0, 0x22: self.continue_addr}.get(address, address)
+
+    def handle_4way(self, frame):
+        assert frame[0] == 0x2F
+        cmd, address, plen = frame[1], (frame[2] << 8) | frame[3], frame[4] or 256
+        params = frame[5:5 + plen]
+        crc = (frame[5 + plen] << 8) | frame[6 + plen]
+        assert crc16_xmodem(frame[:5 + plen]) == crc
+        if cmd == 0x37:  # InitFlash
+            return fourway_reply(cmd, 0, bytes([0x34, 0x37, 0x31, 0x16,
+                                                0x15, 0x06, 0x06, 0x03]))
+        if cmd == 0x3A:  # Read
+            length = params[0] or 256
+            if address == 0x23:
+                data = (self.devinfo + bytes(64))[:length]
+            else:
+                real = self.resolve(address)
+                data = bytes(self.flash[real:real + length])
+                self.continue_addr = real + length
+            return fourway_reply(cmd, address, data)
+        if cmd == 0x3B:  # Write
+            real = self.resolve(address)
+            self.flash[real:real + len(params)] = params
+            return fourway_reply(cmd, address, b"")
+        return fourway_reply(cmd, address, b"", ack=0x0F)
+
+
+class TestCrc(unittest.TestCase):
+    def test_xmodem_known(self):
+        self.assertEqual(crc16_xmodem(b"123456789"), 0x31C3)
+
+    def test_bootloader_roundtrip(self):
+        body = bytes([0xFF, 0x00, 0x40, 0x00])
+        crc = crc16_bootloader(body)
+        self.assertEqual(crc16_bootloader(body), crc)
+        self.assertNotEqual(crc, crc16_xmodem(body))
+
+
+class TestMspAndFourWay(unittest.TestCase):
+    def test_handshake_and_flash(self):
+        esc = FakeEsc()
+        state = {"4way": False}
+
+        def handler(data):
+            if data.startswith(b"$M<"):
+                cmd = data[4]
+                if cmd == 1:
+                    return msp_reply(cmd, bytes([0, 1, 46]))
+                if cmd == 2:
+                    return msp_reply(cmd, b"BTFL")
+                if cmd == 3:
+                    return msp_reply(cmd, bytes([4, 5, 0]))
+                if cmd == 4:
+                    return msp_reply(cmd, b"TEST" + bytes(8))
+                if cmd == 245:
+                    state["4way"] = True
+                    return msp_reply(cmd, bytes([4]))
+            if state["4way"]:
+                return esc.handle_4way(data)
+            return b""
+
+        t = FakeTransport(handler)
+        info = MspClient(t).handshake()
+        self.assertEqual(info["esc_count"], 4)
+        client = FourWayClient(t)
+        data = client.init_flash(0)
+        self.assertEqual(esc_mod.parse_device_info(data)["signature"], 0x1506)
+        layout = esc_mod.read_devinfo(client)
+        self.assertEqual(layout["firmware_start"], 0x4000)
+        self.assertEqual(layout["eeprom_start"], 0xE000)
+        self.assertEqual(esc_mod.read_file_name(client), "FRDM_A17")
+        fw = bytes(range(256)) * 2
+        esc_mod.flash_firmware(client, 0x4000, fw, layout, verify=True)
+        self.assertEqual(bytes(esc.flash[0x4000:0x4200]), fw)
+        with self.assertRaises(esc_mod.EscError):
+            esc_mod.flash_firmware(client, 0x0000, fw, layout)
+
+
+class TestDirect(unittest.TestCase):
+    def test_bootinit_read_write(self):
+        flash = bytearray([0xFF] * 0x10000)
+        state = {"addr": 0, "buf": b"", "expect_payload": None}
+
+        def ack():
+            return bytes([0x30])
+
+        def handler(data):
+            if data.endswith(bytes([0xF4, 0x7D])):
+                return bytes([0x34, 0x37, 0x31, 0x16, 0x15, 0x06, 0x06, 0x03, 0x30])
+            if state["expect_payload"] is not None:
+                n = state["expect_payload"]
+                state["expect_payload"] = None
+                assert crc16_bootloader(data[:n]) == data[n] | (data[n + 1] << 8)
+                state["buf"] = data[:n]
+                return ack()
+            cmd = data[0]
+            if cmd == 0xFF:
+                state["addr"] = (data[2] << 8) | data[3]
+                if state["addr"] == 0x20:
+                    state["addr"] = 0xE000
+                return ack()
+            if cmd == 0x03:
+                length = data[1] or 256
+                payload = bytes(flash[state["addr"]:state["addr"] + length])
+                crc = crc16_bootloader(payload)
+                return payload + bytes([crc & 0xFF, crc >> 8, 0x30])
+            if cmd == 0xFE:
+                state["expect_payload"] = 256 if data[2] == 1 else data[3]
+                return b""
+            if cmd == 0x01:
+                flash[state["addr"]:state["addr"] + len(state["buf"])] = state["buf"]
+                return ack()
+            return bytes([0xC1])
+
+        client = DirectClient(FakeTransport(handler))
+        self.assertEqual(client.init_flash()[3], 0x16)
+        client.write(0x4000, b"hello am32")
+        self.assertEqual(client.read(0x4000, 10), b"hello am32")
+
+
+class TestHex(unittest.TestCase):
+    def test_parse(self):
+        # :04 4000 00 DEADBEEF checksum
+        rec = bytes([4, 0x40, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF])
+        line = ":" + rec.hex().upper() + f"{(-sum(rec)) & 0xFF:02X}"
+        img = parse_intel_hex(line + "\n:00000001FF\n")
+        self.assertEqual(img[0x4000], 0xDE)
+        self.assertEqual(img[0x4003], 0xEF)
+
+
+if __name__ == "__main__":
+    unittest.main()
