@@ -18,7 +18,10 @@ CRC = CRC-16/XMODEM（poly 0x1021, init 0），big-endian。
 
 主要指令：InterfaceTestAlive 0x30、ProtocolGetVersion 0x31、
 InterfaceGetName 0x32、InterfaceExit 0x34、DeviceReset 0x35、
-DeviceInitFlash 0x37（param = ESC index，回 deviceInfo）、
+DeviceInitFlash 0x37（param = ESC index，回濃縮 4-byte deviceInfo：
+`sig_lo sig_hi pin_code interface_mode`，例 STM32C5 `06 15 0f 04`
+= signature 0x1506、pin 0x0F、mode 4 imARM_BLB；不是 Direct 的
+9-byte `471...` 形式，2026-12-26 實測）、
 DevicePageErase 0x39、DeviceRead 0x3A（param = [length]）、
 DeviceWrite 0x3B（params = data）。
 

@@ -30,15 +30,40 @@ class EscError(Exception):
 
 
 def parse_device_info(data: bytes) -> dict:
-    if len(data) < 8 or data[:3] != b"471":
-        raise EscError(f"not an AM32/BLHeli deviceInfo: {data.hex()}")
-    return {
-        "pin_code": data[3],
-        "flash_size_code": data[4],
-        "signature": (data[4] << 8) | data[5],
-        "protocol_version": data[7],
-        "raw": data.hex(),
-    }
+    """Parse deviceInfo in either wire form.
+
+    Direct BootInit (and the devinfo struct) carry the full
+    9-byte form: '4','7','1',pin,flash_code,0x06,0x06,
+    protocol_version,0x30 -- signature is flash_code<<8|0x06.
+
+    The FC 4-way cmd_DeviceInitFlash reply does NOT relay that
+    form. Betaflight condenses it to 4 bytes (official AM32
+    configurator Flash.getInfo: signature = params[1]<<8 |
+    params[0], input = params[2], interfaceMode = params[3]).
+    Bench 2026-12-26, STM32C5 bootloader: reply 06 15 0f 04 =
+    signature 0x1506, pin 0x0F (PA15), interface mode 4
+    (imARM_BLB). Rejecting it as "not AM32/BLHeli" was a
+    parser bug: the ESC had answered correctly.
+    """
+    if len(data) >= 8 and data[:3] == b"471":
+        return {
+            "pin_code": data[3],
+            "flash_size_code": data[4],
+            "signature": (data[4] << 8) | data[5],
+            "protocol_version": data[7],
+            "interface_mode": None,
+            "raw": data.hex(),
+        }
+    if len(data) == 4:
+        return {
+            "pin_code": data[2],
+            "flash_size_code": data[1],
+            "signature": (data[1] << 8) | data[0],
+            "protocol_version": None,
+            "interface_mode": data[3],
+            "raw": data.hex(),
+        }
+    raise EscError(f"not an AM32/BLHeli deviceInfo: {data.hex()}")
 
 
 def read_devinfo(client) -> dict:

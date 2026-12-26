@@ -79,8 +79,9 @@ class FakeEsc:
         if cmd == 0x37:  # InitFlash; only channel 0 has an ESC
             if params[0] != 0:
                 return fourway_reply(cmd, 0, b"", ack=0x0F)
-            return fourway_reply(cmd, 0, bytes([0x34, 0x37, 0x31, 0x16,
-                                                0x15, 0x06, 0x06, 0x03]))
+            # Real FC reply is condensed: sig_lo, sig_hi, pin,
+            # interface_mode -- not the 9-byte '471...' form.
+            return fourway_reply(cmd, 0, bytes([0x06, 0x15, 0x16, 0x04]))
         if cmd == 0x3A:  # Read
             length = params[0] or 256
             if address == 0x23:
@@ -106,6 +107,26 @@ class TestCrc(unittest.TestCase):
         crc = crc16_bootloader(body)
         self.assertEqual(crc16_bootloader(body), crc)
         self.assertNotEqual(crc, crc16_xmodem(body))
+
+
+class TestParseDeviceInfo(unittest.TestCase):
+    def test_fourway_condensed_form_bench_bytes(self):
+        # Bench 2026-12-26: STM32C5 ESC answered InitFlash with
+        # 06150f04 and universalUI rejected it as not AM32.
+        # 4-way reply = sig_lo, sig_hi, pin, interface_mode.
+        info = esc_mod.parse_device_info(bytes.fromhex("06150f04"))
+        self.assertEqual(info["signature"], 0x1506)
+        self.assertEqual(info["pin_code"], 0x0F)
+        self.assertEqual(info["flash_size_code"], 0x15)
+        self.assertEqual(info["interface_mode"], 4)
+        self.assertIsNone(info["protocol_version"])
+
+    def test_direct_full_form(self):
+        info = esc_mod.parse_device_info(
+            bytes([0x34, 0x37, 0x31, 0x0F, 0x15, 0x06, 0x06, 0x03, 0x30]))
+        self.assertEqual(info["signature"], 0x1506)
+        self.assertEqual(info["pin_code"], 0x0F)
+        self.assertEqual(info["protocol_version"], 3)
 
 
 class TestMspAndFourWay(unittest.TestCase):
@@ -298,15 +319,14 @@ class TestInitFlashScan(unittest.TestCase):
                 if calls["n"] < 4:  # first attempt + 2 wait attempts
                     raise Exception("4-way cmd 0x37 failed: "
                                     "ACK_D_GENERAL_ERROR (0x0F)")
-                return bytes([0x34, 0x37, 0x31, 0x0F, 0x15, 0x06,
-                              0x06, 0x03, 0x30])
+                return bytes([0x06, 0x15, 0x0F, 0x04])
 
         logs = []
         idx, data = esc_mod.init_flash_scan(
             LateEsc(), preferred=0, count=1, log=logs.append,
             wait_seconds=5)
         self.assertEqual(idx, 0)
-        self.assertEqual(data[3], 0x0F)
+        self.assertEqual(esc_mod.parse_device_info(data)["pin_code"], 0x0F)
         self.assertTrue(any("power-cycle the ESC now" in m for m in logs))
         # Wait probes must not flood: first failure + prompt +
         # answered only, no per-probe "no answer" lines.
@@ -354,8 +374,7 @@ class TestInitFlashScan(unittest.TestCase):
                 probed.append(idx)
                 if len(probed) < 4:
                     raise Exception("ACK_D_GENERAL_ERROR (0x0F)")
-                return bytes([0x34, 0x37, 0x31, 0x0F, 0x15, 0x06,
-                              0x06, 0x03, 0x30])
+                return bytes([0x06, 0x15, 0x0F, 0x04])
 
         idx, _ = esc_mod.init_flash_scan(
             CountingEsc(), preferred=0, count=4, wait_seconds=5)

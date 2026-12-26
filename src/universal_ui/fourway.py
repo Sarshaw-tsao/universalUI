@@ -185,8 +185,12 @@ class FourWayClient:
                    retries: int = 0) -> bytes:
         """Select ESC channel and enter its bootloader.
 
-        Returns deviceInfo bytes (AM32: '4','7','1',pin,flash_code,
-        0x06,0x06,protocol_version[,0x30]).
+        Returns the FC's condensed 4-byte deviceInfo reply
+        (signature_lo, signature_hi, pin_code, interface_mode;
+        e.g. STM32C5: 06 15 0f 04). This is NOT the 9-byte
+        '471...' form the bootloader sends on the ESC wire /
+        Direct mode -- Betaflight condenses it. See
+        esc.parse_device_info.
 
         Single attempt with a timeout longer than the FC's whole
         Connect() probe cycle (Betaflight retries the BootInit

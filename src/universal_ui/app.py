@@ -213,8 +213,13 @@ class App(tk.Tk):
             client, esc_idx, self.esc_count or 1, log=self.log)
         self.after(0, lambda: self.esc_var.set(esc_idx + 1))
         info = esc_mod.parse_device_info(data)
+        # 4-way InitFlash reply has no protocol version (4-byte
+        # condensed form); Direct/devinfo form does.
+        proto = (f"protocol v{info['protocol_version']}"
+                 if info["protocol_version"] is not None
+                 else f"interface mode {info['interface_mode']}")
         self.log(f"deviceInfo {data.hex()} signature 0x{info['signature']:04X} "
-                 f"pin 0x{info['pin_code']:02X} protocol v{info['protocol_version']}")
+                 f"pin 0x{info['pin_code']:02X} {proto}")
         self.layout = esc_mod.read_devinfo(client)
         name = ""
         try:
@@ -223,7 +228,7 @@ class App(tk.Tk):
             self.log(f"file name read failed: {e}")
         lines = [
             f"ESC {esc_idx + 1}  signature 0x{info['signature']:04X}  "
-            f"pin_code 0x{info['pin_code']:02X}  protocol v{info['protocol_version']}",
+            f"pin_code 0x{info['pin_code']:02X}  {proto}",
             f"file name: {name or '(empty)'}",
             f"layout ({self.layout['source']}): firmware 0x{self.layout['firmware_start']:X} "
             f"filename 0x{self.layout['filename_start']:X} "
