@@ -74,6 +74,8 @@ class FakeEsc:
         params = frame[5:5 + plen]
         crc = (frame[5 + plen] << 8) | frame[6 + plen]
         assert crc16_xmodem(frame[:5 + plen]) == crc
+        if cmd == 0x3F:  # InterfaceSetMode
+            return fourway_reply(cmd, 0, b"\x00")
         if cmd == 0x37:  # InitFlash; only channel 0 has an ESC
             if params[0] != 0:
                 return fourway_reply(cmd, 0, b"", ack=0x0F)
@@ -267,8 +269,45 @@ class TestInitFlashScan(unittest.TestCase):
         t = FakeTransport(lambda data: fourway_reply(0x37, 0, b"", ack=0x0F))
         client = FourWayClient(t)
         with self.assertRaises(esc_mod.EscError) as ctx:
-            esc_mod.init_flash_scan(client, preferred=0, count=2)
+            esc_mod.init_flash_scan(client, preferred=0, count=2,
+                                    wait_seconds=0)
         self.assertIn("no ESC answered", str(ctx.exception))
+
+    def test_scan_sets_arm_mode_and_waits_for_power_cycle(self):
+        # Bench 2026-12-26: all channels ACK_D 0x0F, official
+        # configurator found the STM32C5 bootloader. Frame/CRC were
+        # correct (FC replied); ESC was past its 3 s bootloader
+        # window / FC burned it on SimonK probing. Scan must set
+        # imARM_BLB first, then keep probing the preferred channel
+        # so a power-cycle during the wait lands in the window.
+        esc = FakeEsc()
+        t = FakeTransport(lambda data: esc.handle_4way(data))
+        client = FourWayClient(t)
+        idx, _data = esc_mod.init_flash_scan(client, preferred=0, count=1,
+                                             wait_seconds=0)
+        self.assertEqual(idx, 0)
+        mode_frames = [f for f in t.sent if len(f) > 5 and f[1] == 0x3F]
+        self.assertEqual(len(mode_frames), 1)
+        self.assertEqual(mode_frames[0][5], 4)  # imARM_BLB param
+
+        calls = {"n": 0}
+
+        class LateEsc:
+            def init_flash(self, idx):
+                calls["n"] += 1
+                if calls["n"] < 4:  # scan attempt + 2 wait attempts
+                    raise Exception("4-way cmd 0x37 failed: "
+                                    "ACK_D_GENERAL_ERROR (0x0F)")
+                return bytes([0x34, 0x37, 0x31, 0x0F, 0x15, 0x06,
+                              0x06, 0x03, 0x30])
+
+        logs = []
+        idx, data = esc_mod.init_flash_scan(
+            LateEsc(), preferred=0, count=1, log=logs.append,
+            wait_seconds=5)
+        self.assertEqual(idx, 0)
+        self.assertEqual(data[3], 0x0F)
+        self.assertTrue(any("power-cycle" in m for m in logs))
 
     def test_scan_aborts_on_disconnect(self):
         # Bench 2026-12-26: Disconnect during scan closed the port;

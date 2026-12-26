@@ -5,6 +5,7 @@ or DirectClient via USB-UART adapter); both expose init_flash/read/write.
 """
 
 import struct
+import time
 
 MAGIC_EEPROM = 0x20
 MAGIC_FILE_NAME = 0x21
@@ -145,7 +146,8 @@ def read_file_name(client) -> str:
     return raw.decode("ascii", "replace").strip()
 
 
-def init_flash_scan(client, preferred: int, count: int, log=lambda m: None):
+def init_flash_scan(client, preferred: int, count: int, log=lambda m: None,
+                    wait_seconds: float = 15.0):
     """InitFlash on the preferred channel, then scan the others.
 
     ESC numbering trap (bench 2026-12-26): configurators label ESCs
@@ -154,8 +156,21 @@ def init_flash_scan(client, preferred: int, count: int, log=lambda m: None):
     gives ACK_D_GENERAL_ERROR (0x0F) from the FC, indistinguishable
     from an unpowered ESC. Scanning all reported channels separates
     "wrong channel" from "no ESC answers anywhere".
-    Returns (channel_index_0based, deviceInfo_bytes).
+
+    ACK_D on every channel with a correct frame means the FC probed
+    and the ESC bootloader did not answer -- most often the ESC is
+    already running its app. Bootloaders with a short entry window
+    (STM32C5: 3 s) are gone before a manual power-cycle + Read can
+    land, so after the scan we keep probing the preferred channel
+    for wait_seconds and tell the user to power-cycle the ESC now;
+    the next probe inside the window succeeds. Returns
+    (channel_index_0based, deviceInfo_bytes).
     """
+    # Pin Betaflight to imARM_BLB so InitFlash does not burn the
+    # bootloader window on SimonK/STK probing first (AM32-only tool).
+    set_mode = getattr(client, "set_interface_mode_arm", None)
+    if set_mode is not None:
+        set_mode()
     order = [preferred] + [i for i in range(max(count, 1)) if i != preferred]
     last = None
     for idx in order:
@@ -174,8 +189,24 @@ def init_flash_scan(client, preferred: int, count: int, log=lambda m: None):
             log(f"ESC found on channel {idx} (ESC {idx + 1}), "
                 f"not channel {preferred}")
         return idx, data
+    if wait_seconds > 0:
+        log(f"no ESC in bootloader; waiting {wait_seconds:.0f}s on "
+            f"ESC {preferred + 1} (channel {preferred}) -- "
+            "power-cycle the ESC now")
+        deadline = time.monotonic() + wait_seconds
+        while time.monotonic() < deadline:
+            try:
+                data = client.init_flash(preferred)
+            except ConnectionError as e:
+                raise EscError(str(e)) from e
+            except Exception as e:
+                last = e
+                time.sleep(0.2)
+                continue
+            log(f"ESC {preferred + 1} answered after power-cycle wait")
+            return preferred, data
     raise EscError(
         f"no ESC answered InitFlash on any of {len(order)} channel(s); "
         f"last error: {last}. Check ESC power (battery), signal wire "
         "to a motor output, and that the ESC is in its bootloader "
-        "window (power-cycle the ESC and Read immediately).")
+        "window (power-cycle the ESC during the wait after Read).")
