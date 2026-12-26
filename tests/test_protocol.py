@@ -300,7 +300,10 @@ class TestReconnectRecovery(unittest.TestCase):
         state = {"in_4way": True}
 
         def handler(data):
-            if data[:2] == bytes([0x2F, 0x34]):  # INTERFACE_EXIT
+            # Exact spec frame: param_len 1 + dummy 0x00. A
+            # param_len-0 frame means 256 params to a real FC and
+            # the exit never executes (bench 2026-12-26).
+            if data == bytes.fromhex("2f340000010046d2"):
                 state["in_4way"] = False
                 return b""
             if state["in_4way"]:
@@ -805,7 +808,7 @@ class TestMotors(unittest.TestCase):
                     state["4way"] = True
                     return msp_reply(cmd, bytes([4]))
                 return fc.handler(data)
-            if data[:2] == bytes([0x2F, 0x34]):  # INTERFACE_EXIT
+            if data == bytes.fromhex("2f340000010046d2"):
                 state["4way"] = False
                 return fourway_reply(0x34, 0, b"\x00")
             if state["4way"]:
@@ -819,6 +822,7 @@ class TestMotors(unittest.TestCase):
         self.assertTrue(state["4way"])
         msp.exit_passthrough(settle_delay=0)
         self.assertFalse(state["4way"])
+        self.assertIn(bytes.fromhex("2f340000010046d2"), transport.sent)
         session = motors_mod.MotorSession(msp, 4)
         session.set_safety(True)
         session.set_value(1, 1200)

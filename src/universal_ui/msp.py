@@ -13,7 +13,8 @@ MSP_SET_4WAY_IF = 245
 
 import time
 
-from .crc import crc16_xmodem
+from .fourway import CMD_INTERFACE_EXIT
+from .fourway import build_frame as build_4way_frame
 
 
 class MspError(Exception):
@@ -94,11 +95,8 @@ class MspClient:
                     break
                 self.log(f"MSP no reply (attempt {attempt + 1}/3); "
                          "sending 4-way exit and retrying...")
-                frame = bytes([0x2F, 0x34, 0, 0, 0])  # INTERFACE_EXIT
-                crc = crc16_xmodem(frame)
                 try:
-                    self.t.reset_input()
-                    self.t.write(frame + bytes([crc >> 8, crc & 0xFF]))
+                    self._send_interface_exit()
                 except Exception:
                     pass
                 time.sleep(0.5)
@@ -144,19 +142,43 @@ class MspClient:
             time.sleep(passthrough_delay)
         return esc_count
 
+    def _send_interface_exit(self):
+        # INTERFACE_EXIT takes one dummy param byte: the BLHeli 4-way
+        # spec example is 2F 34 00 00 01 00 46 D2. param_len 0 does
+        # NOT mean "no params" in 4-way, it means 256 params, so a
+        # hand-rolled 2F 34 00 00 00 frame left the FC waiting for
+        # 256 param bytes and the exit never executed; the following
+        # MSP frame was swallowed as params and MSP cmd 1 timed out
+        # (bench 2026-12-26, Motors tab switch). Always build the
+        # frame with fourway.build_frame and params=b"\x00".
+        self.t.reset_input()
+        self.t.write(build_4way_frame(CMD_INTERFACE_EXIT, params=b"\x00"))
+
     def exit_passthrough(self, settle_delay: float = 0.5):
         """4-way ESC passthrough -> MSP (for the Motors tab).
 
         Sends the 4-way INTERFACE_EXIT frame, then verifies the FC
-        answers MSP again. Raises MspError if it does not.
+        answers MSP again. Retries the exit up to 3 times: if the
+        first exit already worked but the MSP reply was lost, the
+        extra exit frame is non-MSP garbage the MSP parser ignores.
+        Raises MspError if the FC never answers MSP.
         """
-        frame = bytes([0x2F, 0x34, 0, 0, 0])  # INTERFACE_EXIT
-        crc = crc16_xmodem(frame)
-        self.t.reset_input()
-        self.t.write(frame + bytes([crc >> 8, crc & 0xFF]))
-        if settle_delay > 0:
-            time.sleep(settle_delay)
-        self.request(MSP_API_VERSION, timeout=1.0)
+        last = None
+        for attempt in range(3):
+            self._send_interface_exit()
+            if settle_delay > 0:
+                time.sleep(settle_delay)
+            try:
+                self.request(MSP_API_VERSION, timeout=1.0)
+                return
+            except MspError as e:
+                last = e
+                if attempt < 2:
+                    self.log(f"MSP no reply after INTERFACE_EXIT "
+                             f"(attempt {attempt + 1}/3); retrying...")
+        raise MspError(
+            f"{last}. FC did not return to MSP after INTERFACE_EXIT; "
+            "power-cycle the FC and reconnect.")
 
     def handshake(self, passthrough_delay: float = 2.0) -> dict:
         """Identify the FC, then switch it into 4-way ESC passthrough.

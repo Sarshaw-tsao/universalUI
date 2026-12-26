@@ -10,7 +10,10 @@ MSP_FC_VERSION(3) → MSP_BOARD_INFO(4) → MSP_SET_4WAY_IF(245)。
 SET_4WAY_IF 回覆 payload[0] = ESC 數量，之後鏈路改講 4-way。
 
 Motors 分頁（Betaflight Configurator Motors tab 模式）：送 4-way
-INTERFACE_EXIT(0x34) 把 FC 切回 MSP 後，MSP_MOTOR_CONFIG(131)
+INTERFACE_EXIT(0x34，param_len=1、dummy param 0x00，完整幀
+`2F 34 00 00 01 00 46 D2`；param_len 0 在 4-way 是 256 params，
+送 0 會讓 FC 等參數、exit 永不執行，2026-12-26 實測 MSP cmd 1
+timeout) 把 FC 切回 MSP 後，MSP_MOTOR_CONFIG(131)
 讀 minthrottle/maxthrottle/mincommand（U16×3）、motor count、
 motor poles、dshot telemetry/esc sensor 旗標（U8×4）；
 MSP_SET_MOTOR(214) 送 8×U16 LE 馬達值（1000–2000，未用馬達
