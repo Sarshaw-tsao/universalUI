@@ -12,9 +12,12 @@ SET_ADDRESS/READ/PROG、CRC16、FC 40ms ACK 窗口）。
 - **ESC 搜尋/Read**：`cmd_DeviceInitFlash` 選 ESC 1–8（顯示編號，4-way channel 為 0-based，ESC 1 = channel 0；Read 會自動掃描全部 channel），讀
   deviceInfo（signature/pin code/protocol version）、devinfo
   struct（magic 0x23，firmware/filename/eeprom 位址）、file name
-- **刷 firmware**：本地 `.hex`（Intel HEX）/`.bin`，區域安全檢查
-  （拒寫 bootloader 區與 filename/EEPROM 區）、進度條、寫後
-  readback verify
+- **刷 firmware**：本地 `.hex`（Intel HEX）/`.bin`，sparse segment
+  燒錄（app 與 0xDFE0 的 32-byte file-name record 分段寫、gap
+  不寫；2026-12-26 STM32C5 app.hex 合併成連續映像會被誤拒
+  「firmware ends 0xE000, past file-name/EEPROM area」），區域
+  安全檢查（拒寫 bootloader 區與 EEPROM/settings 區、拒絕跨越
+  file-name 區的連續映像）、進度條、寫後 readback verify
 - **Settings 備份/還原**：EEPROM 區 raw 256 bytes 備份成 `.bin`
   與還原（結構化參數編輯為 TODO，見下方未驗證/待辦）
 - **Direct 直連模式**：USB-UART 轉接器接 ESC 訊號線，19200，

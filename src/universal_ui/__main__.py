@@ -13,7 +13,7 @@ import sys
 from . import esc as esc_mod
 from .direct import DirectClient
 from .fourway import FourWayClient
-from .hexfile import load_firmware
+from .hexfile import load_firmware_segments
 from .msp import MspClient
 from .transport import SerialTransport, list_ports
 
@@ -65,11 +65,11 @@ def main(argv=None):
         print("layout", layout)
         print("file name", esc_mod.read_file_name(client))
         if args.cmd == "flash":
-            start, fw = load_firmware(
+            segments = load_firmware_segments(
                 args.file,
                 bin_base=layout["firmware_start"] >> layout["address_shift"])
-            esc_mod.flash_firmware(
-                client, start, fw, layout,
+            esc_mod.flash_segments(
+                client, segments, layout,
                 progress=lambda d, t: print(f"\r{d}/{t}", end=""),
                 verify=True, log=print)
             print("\nflash complete")

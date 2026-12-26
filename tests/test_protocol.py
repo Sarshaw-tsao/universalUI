@@ -13,7 +13,7 @@ from universal_ui import esc as esc_mod
 from universal_ui.crc import crc16_bootloader, crc16_xmodem
 from universal_ui.direct import DirectClient
 from universal_ui.fourway import FourWayClient, build_frame as fw_frame
-from universal_ui.hexfile import parse_intel_hex
+from universal_ui.hexfile import load_firmware_segments, parse_intel_hex
 from universal_ui.msp import MspClient, build_frame as msp_frame
 
 
@@ -219,6 +219,74 @@ class TestHex(unittest.TestCase):
         img = parse_intel_hex(line + "\n:00000001FF\n")
         self.assertEqual(img[0x4000], 0xDE)
         self.assertEqual(img[0x4003], 0xEF)
+
+
+def hex_record(address, data):
+    rec = bytes([len(data), address >> 8, address & 0xFF, 0x00]) + data
+    return ":" + rec.hex().upper() + f"{(-sum(rec)) & 0xFF:02X}"
+
+
+class TestFlashSegments(unittest.TestCase):
+    def test_app_plus_file_name_record_flashes(self):
+        # Bench 2026-12-26: STM32C5 app.hex (app at 0x4000 +
+        # 32-byte .file_name at 0xDFE0) was merged into one image
+        # ending 0xE000 and rejected "past file-name/EEPROM area
+        # 0xDFE0" before any write. Segments must flash separately,
+        # gap untouched, EEPROM untouched.
+        import os
+        import tempfile
+        app = bytes(range(256)) * 2
+        name = b"STM32C5" + bytes(25)
+        lines = [hex_record(0x4000 + i, app[i:i + 16])
+                 for i in range(0, len(app), 16)]
+        lines += [hex_record(0xDFE0 + i, name[i:i + 16])
+                  for i in range(0, 32, 16)]
+        lines.append(":00000001FF")
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".hex", delete=False) as f:
+            f.write("\n".join(lines))
+            path = f.name
+        try:
+            segments = load_firmware_segments(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual([(s, len(d)) for s, d in segments],
+                         [(0x4000, 512), (0xDFE0, 32)])
+
+        esc = FakeEsc()
+        esc.flash[0xE000:0xE010] = b"SETTINGSKEEPME!!"
+        client = FourWayClient(FakeTransport(
+            lambda data: esc.handle_4way(data)))
+        client.init_flash(0)
+        layout = esc_mod.read_devinfo(client)
+        progress = []
+        esc_mod.flash_segments(
+            client, segments, layout, verify=True,
+            progress=lambda d, t: progress.append((d, t)))
+        self.assertEqual(bytes(esc.flash[0x4000:0x4200]), app)
+        self.assertEqual(bytes(esc.flash[0xDFE0:0xE000]), name)
+        # Gap between app and file-name record not written.
+        self.assertEqual(bytes(esc.flash[0x4200:0xDFE0]),
+                         b"\xFF" * (0xDFE0 - 0x4200))
+        self.assertEqual(bytes(esc.flash[0xE000:0xE010]),
+                         b"SETTINGSKEEPME!!")
+        self.assertEqual(progress[-1], (544, 544))
+
+    def test_segment_safety_checks(self):
+        esc = FakeEsc()
+        client = FourWayClient(FakeTransport(
+            lambda data: esc.handle_4way(data)))
+        client.init_flash(0)
+        layout = esc_mod.read_devinfo(client)
+        # Into EEPROM/settings: refused.
+        with self.assertRaises(esc_mod.EscError):
+            esc_mod.flash_segments(client, [(0xDFE0, bytes(64))], layout)
+        # Contiguous image straddling file-name area: refused.
+        with self.assertRaises(esc_mod.EscError):
+            esc_mod.flash_firmware(client, 0x4000, bytes(0xA000), layout)
+        # Below app start (bootloader): refused.
+        with self.assertRaises(esc_mod.EscError):
+            esc_mod.flash_segments(client, [(0x3F00, bytes(16))], layout)
 
 
 if __name__ == "__main__":

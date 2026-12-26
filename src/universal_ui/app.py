@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import esc as esc_mod
 from .direct import DirectClient
 from .fourway import FourWayClient
-from .hexfile import load_firmware
+from .hexfile import load_firmware_segments
 from .msp import MspClient
 from .transport import SerialTransport, list_ports
 
@@ -245,16 +245,18 @@ class App(tk.Tk):
             return
         if self.layout is None:
             self.read_esc()
-        start, data = load_firmware(
+        segments = load_firmware_segments(
             path, bin_base=self.layout["firmware_start"] >> self.layout["address_shift"])
+        total = sum(len(d) for _s, d in segments)
+        ranges = ", ".join(f"0x{s:X}..0x{s + len(d):X}" for s, d in segments)
         if not messagebox.askyesno(
                 "Flash firmware",
-                f"Flash {len(data)} bytes at 0x{start:X} to ESC {self.esc_var.get()}?\n"
+                f"Flash {total} bytes ({ranges}) to ESC {self.esc_var.get()}?\n"
                 "Props off / motor power as required. This overwrites app firmware."):
             return
         # Re-init the selected ESC right before flashing.
         client.init_flash(self._esc_index())
-        esc_mod.flash_firmware(client, start, data, self.layout,
+        esc_mod.flash_segments(client, segments, self.layout,
                                progress=self._progress, verify=True, log=self.log)
         self.log("flash complete")
 

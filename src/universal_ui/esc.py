@@ -134,35 +134,83 @@ def write_region(client, address: int, data: bytes, progress=None,
             progress(done, len(data))
 
 
-def flash_firmware(client, start: int, data: bytes, layout: dict,
+def flash_segments(client, segments, layout: dict,
                    progress=None, verify: bool = True, log=lambda m: None):
-    """Flash app firmware with region safety checks.
+    """Flash sparse firmware segments with region safety checks.
 
-    Refuses to write below firmware_start (bootloader) or into the
-    file-name/EEPROM area. Addresses here are protocol addresses
-    (already shifted if the layout uses address_shift).
+    AM32 app hex carries the app plus a separate 32-byte file-name
+    record at filename_start..eeprom_start (0xDFE0..0xE000 on the
+    64K layout). That record is part of the firmware image and must
+    be written -- the official configurator writes it, and the
+    bootloader identifies the app by it. Bench 2026-12-26: merging
+    app+file-name into one contiguous image ending at 0xE000 was
+    rejected by the old check ("firmware ends 0xE000, past
+    file-name/EEPROM area 0xDFE0"), so flashing never started.
+
+    Rules per segment: never below firmware_start (bootloader),
+    never at/after eeprom_start (settings), and a segment may not
+    straddle filename_start -- app code ends at or before it, the
+    file-name record starts at or after it. Gaps between segments
+    are not written. Addresses are protocol addresses (already
+    shifted if the layout uses address_shift).
     """
     shift = layout["address_shift"]
     fw_start = layout["firmware_start"] >> shift
-    limit = layout["filename_start"] >> shift
-    if start < fw_start:
-        raise EscError(f"firmware starts 0x{start:X}, below app start "
-                       f"0x{fw_start:X} (would overwrite bootloader)")
-    if start + len(data) > limit:
-        raise EscError(f"firmware ends 0x{start + len(data):X}, past "
-                       f"file-name/EEPROM area 0x{limit:X}")
-    log(f"flashing {len(data)} bytes at 0x{start:X}..0x{start + len(data):X}")
-    write_region(client, start, data, progress)
+    filename_start = layout["filename_start"] >> shift
+    eeprom_start = layout["eeprom_start"] >> shift
+    segments = sorted(segments)
+    if not segments:
+        raise EscError("no firmware segments to flash")
+    total = 0
+    for start, data in segments:
+        end = start + len(data)
+        if not data:
+            raise EscError(f"empty firmware segment at 0x{start:X}")
+        if start < fw_start:
+            raise EscError(f"firmware starts 0x{start:X}, below app start "
+                           f"0x{fw_start:X} (would overwrite bootloader)")
+        if end > eeprom_start:
+            raise EscError(f"firmware ends 0x{end:X}, past EEPROM/settings "
+                           f"area 0x{eeprom_start:X}")
+        if start < filename_start < end:
+            raise EscError(f"firmware segment 0x{start:X}..0x{end:X} "
+                           f"straddles file-name area 0x{filename_start:X}; "
+                           "app and file-name record must be separate "
+                           "segments (use the .hex, not a merged .bin)")
+        total += len(data)
+    done = 0
+    for start, data in segments:
+        kind = ("file-name record" if start >= filename_start
+                else "firmware")
+        log(f"flashing {kind}: {len(data)} bytes at "
+            f"0x{start:X}..0x{start + len(data):X}")
+        base = done
+
+        def _prog(d, _t, base=base):
+            if progress:
+                progress(base + d, total)
+
+        write_region(client, start, data, _prog)
+        done += len(data)
     if verify:
         log("verifying...")
-        back = read_region(client, start, len(data))
-        if back != data:
-            for i, (a, b) in enumerate(zip(back, data)):
-                if a != b:
-                    raise EscError(f"verify mismatch at 0x{start + i:X}: "
-                                   f"wrote 0x{b:02X} read 0x{a:02X}")
-            raise EscError("verify length mismatch")
+        for start, data in segments:
+            back = read_region(client, start, len(data))
+            if back != data:
+                for i, (a, b) in enumerate(zip(back, data)):
+                    if a != b:
+                        raise EscError(
+                            f"verify mismatch at 0x{start + i:X}: "
+                            f"wrote 0x{b:02X} read 0x{a:02X}")
+                raise EscError("verify length mismatch")
         log("verify OK")
+
+
+def flash_firmware(client, start: int, data: bytes, layout: dict,
+                   progress=None, verify: bool = True, log=lambda m: None):
+    """Flash one contiguous firmware image (see flash_segments)."""
+    flash_segments(client, [(start, data)], layout,
+                   progress=progress, verify=verify, log=log)
 
 
 def read_file_name(client) -> str:
