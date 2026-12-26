@@ -37,6 +37,19 @@ SET_ADDRESS/READ/PROG、CRC16、FC 40ms ACK 窗口）。
 - **Direct 直連模式**：USB-UART 轉接器接 ESC 訊號線，19200，
   直接講 bootloader 協定（BootInit/SET_ADDRESS/READ/SET_BUFFER/
   payload/PROG_FLASH），不經 FC
+- **Motors 分頁（FC 馬達輸出測試）**：參考 Betaflight Configurator
+  Motors tab。FC 連線後在 Motors 分頁按「Switch FC to motor mode
+  (MSP)」，程式送 4-way `INTERFACE_EXIT` 把 FC 切回 MSP，讀
+  `MSP_MOTOR_CONFIG` 決定馬達數；勾選安全開關（拆槳確認）後才
+  啟用 Master 與各馬達滑桿（1000–2000），以 `MSP_SET_MOTOR`
+  持續送值，並輪詢 `MSP_MOTOR` 輸出、`MSP_MOTOR_TELEMETRY`
+  （RPM/錯誤率/溫度/電壓/電流）、`MSP_STATUS`（armed 狀態）、
+  `MSP_ANALOG`（電池電壓/電流）。安全機制：未勾安全開關滑桿
+  鎖定；取消勾選、離開 Motors 分頁、按 STOP、Disconnect/關窗
+  都先送全 1000 停止；FC 一旦 armed 立即強制關閉安全開關。
+  馬達模式下 ESC Read/Save/Flash 不可用，按「Back to ESC
+  passthrough」切回 4-way（ESC 若已離開 bootloader 視窗需
+  斷電重上電再 Read）
 
 ## 技術取捨
 
@@ -77,6 +90,10 @@ build_windows.bat
 
 - 刷機前拆槳；ESC 供電方式依板子需求（FC passthrough 通常需
   電池供電給 ESC）。
+- Motors 分頁是真的會轉馬達：拆槳、FC disarmed、電池供電才
+  勾安全開關。舊版 Betaflight 在 USB 直接拔掉時可能保留最後
+  的 motor test 值，結束測試請先取消安全開關或按 STOP 再
+  Disconnect，不要直接拔線。
 - 刷機有確認對話框與區域檢查，但初版**未經 FC/ESC 硬體實測**
   （只有模擬 FC+ESC 的單元測試），第一次請用可犧牲的板子驗證，
   並先備份 settings。
@@ -85,7 +102,8 @@ build_windows.bat
 
 - [ ] 真實 Betaflight FC + AM32 ESC 硬體實測（read/flash/settings）
 - [ ] Direct 模式 USB-UART 電氣相容（idle high、推挽/開漏）
-- [ ] ESC 參數 Save / tune 寫入硬體實測（Read 已通）
+- [ ] ESC 參數 Save / tune 寫入硬體實測（Read/Save 已通）
+- [ ] Motors 分頁硬體實測（MSP_SET_MOTOR 轉速、RPM 顯示）
 - [ ] 多 ESC 一次 Read All、firmware 版本顯示
 - [ ] PyInstaller exe 在乾淨 Windows 實測
 

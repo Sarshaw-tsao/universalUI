@@ -9,6 +9,20 @@ Frame: `$M< size cmd payload xor_checksum`，回覆 `$M> ...`。
 MSP_FC_VERSION(3) → MSP_BOARD_INFO(4) → MSP_SET_4WAY_IF(245)。
 SET_4WAY_IF 回覆 payload[0] = ESC 數量，之後鏈路改講 4-way。
 
+Motors 分頁（Betaflight Configurator Motors tab 模式）：送 4-way
+INTERFACE_EXIT(0x34) 把 FC 切回 MSP 後，MSP_MOTOR_CONFIG(131)
+讀 minthrottle/maxthrottle/mincommand（U16×3）、motor count、
+motor poles、dshot telemetry/esc sensor 旗標（U8×4）；
+MSP_SET_MOTOR(214) 送 8×U16 LE 馬達值（1000–2000，未用馬達
+填 1000，值進 firmware 的 motor_disarmed[]，只在 disarmed 時
+被 mixer 採用）；輪詢 MSP_STATUS(101，mode flags U32 在
+offset 6，bit0 = armed)、MSP_MOTOR(104，U16×馬達數目前輸出)、
+MSP_MOTOR_TELEMETRY(139，U8 count 後每馬達 U32 rpm、U16
+invalid%×100、U8 溫度、U16 電壓×100、U16 電流×100、U16 mAh)、
+MSP_ANALOG(110，U8 電壓 0.1V、U16 mAh、U16 RSSI、S16 電流
+0.01A、新版再加 U16 電壓 0.01V)。安全開關未勾不送
+MSP_SET_MOTOR；關閉/離開分頁/斷線前先送全 1000。
+
 ## 2. BLHeli 4-way（PC <-> FC，FC 以 19200 轉發給 ESC）
 
 Request:  `2F cmd addr_hi addr_lo param_len params... crc_hi crc_lo`

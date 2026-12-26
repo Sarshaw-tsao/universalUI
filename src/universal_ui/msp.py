@@ -107,12 +107,8 @@ class MspClient:
             "no other configurator/serial monitor holding the port; "
             "if it persists, power-cycle the FC and reconnect.")
 
-    def handshake(self, passthrough_delay: float = 2.0) -> dict:
-        """Identify the FC, then switch it into 4-way ESC passthrough.
-
-        Returns dict with fc info and esc_count from MSP_SET_4WAY_IF.
-        After this call the serial link speaks 4-way frames, not MSP.
-        """
+    def identify(self) -> dict:
+        """FC identity over MSP; leaves the link in MSP mode."""
         info = {}
         api = self._api_version_with_recovery()
         if len(api) >= 3:
@@ -127,8 +123,15 @@ class MspClient:
             info["board"] = board[:4].decode("ascii", "replace")
         except MspError:
             pass
+        return info
+
+    def enter_passthrough(self, passthrough_delay: float = 2.0) -> int:
+        """MSP -> 4-way ESC passthrough; returns ESC count.
+
+        After this call the serial link speaks 4-way frames, not MSP.
+        """
         reply = self.request(MSP_SET_4WAY_IF)
-        info["esc_count"] = reply[0] if reply else 0
+        esc_count = reply[0] if reply else 0
         # Official configurator waits 2 s after MSP_SET_PASSTHROUGH
         # before the first 4-way frame (SerialDevice.vue). The FC
         # reconfigures its motor outputs as the one-wire ESC link in
@@ -139,6 +142,30 @@ class MspClient:
         # the ESC bootloader window.
         if passthrough_delay > 0:
             time.sleep(passthrough_delay)
+        return esc_count
+
+    def exit_passthrough(self, settle_delay: float = 0.5):
+        """4-way ESC passthrough -> MSP (for the Motors tab).
+
+        Sends the 4-way INTERFACE_EXIT frame, then verifies the FC
+        answers MSP again. Raises MspError if it does not.
+        """
+        frame = bytes([0x2F, 0x34, 0, 0, 0])  # INTERFACE_EXIT
+        crc = crc16_xmodem(frame)
+        self.t.reset_input()
+        self.t.write(frame + bytes([crc >> 8, crc & 0xFF]))
+        if settle_delay > 0:
+            time.sleep(settle_delay)
+        self.request(MSP_API_VERSION, timeout=1.0)
+
+    def handshake(self, passthrough_delay: float = 2.0) -> dict:
+        """Identify the FC, then switch it into 4-way ESC passthrough.
+
+        Returns dict with fc info and esc_count from MSP_SET_4WAY_IF.
+        After this call the serial link speaks 4-way frames, not MSP.
+        """
+        info = self.identify()
+        info["esc_count"] = self.enter_passthrough(passthrough_delay)
         self.log(f"FC {info.get('fc_variant')} {info.get('fc_version')} "
                  f"board={info.get('board')} ESC count={info['esc_count']}")
         return info

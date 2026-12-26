@@ -2,16 +2,20 @@
 
 GUI: tkinter (stdlib, no extra GUI dependency) + pyserial.
 Two connection modes:
-  FC passthrough: USB to Betaflight/iNav FC (MSP -> 4-way), ESCs 0..7
+  FC passthrough: USB to Betaflight/iNav FC (MSP -> 4-way), ESCs 0..7;
+                  Motors tab switches the same link back to MSP for
+                  Betaflight-style motor test (MSP_SET_MOTOR)
   Direct:         USB-UART adapter on ESC signal wire, 19200 baud
 No network access is used anywhere; firmware/settings are local files.
 """
 
+import queue
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import esc as esc_mod
+from . import motors as motors_mod
 from . import settings as settings_mod
 from .direct import DirectClient
 from .fourway import FourWayClient
@@ -37,6 +41,20 @@ class App(tk.Tk):
         self._field_vars = {}         # key -> (spec, var, initial display)
         self._field_widgets = {}
         self._connecting = False
+        # FC link state: None (not connected / Direct), "passthrough"
+        # (4-way ESC link) or "msp" (Motors tab motor test). The two
+        # FC modes share one serial port and are mutually exclusive:
+        # ESC operations need passthrough, MSP_SET_MOTOR needs MSP.
+        self.fc_link = None
+        self.motor_session = None
+        self._motor_poll_stop = threading.Event()
+        self._motor_thread = None
+        self._msp_lock = threading.Lock()
+        # tkinter is not thread-safe: the motor poll thread must not
+        # call after()/widgets directly (RuntimeError: main thread is
+        # not in main loop). It enqueues UI work; a main-thread pump
+        # scheduled with after() drains it.
+        self._ui_queue = queue.Queue()
         # One serial operation at a time. Connect auto-reads the ESC;
         # pressing Read/Flash during that scan used to run a second
         # scan on the same port, the two interleaving frames and
@@ -89,19 +107,43 @@ class App(tk.Tk):
         self.progress = ttk.Progressbar(self, mode="determinate")
         self.progress.pack(fill="x", padx=8, pady=4)
 
-        # Same split as the official configurator: Base settings + Tune.
+        # Same split as the official configurator: Base settings + Tune,
+        # plus a Betaflight-style Motors tab for FC motor output test.
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         settings_tab = ttk.Frame(notebook)
         tune_tab = ttk.Frame(notebook)
+        self.motors_tab = ttk.Frame(notebook)
         log_tab = ttk.Frame(notebook)
         notebook.add(settings_tab, text="Settings")
         notebook.add(tune_tab, text="Tune")
+        notebook.add(self.motors_tab, text="Motors")
         notebook.add(log_tab, text="Log")
+        self.notebook = notebook
+        notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._build_settings_tab(settings_tab)
         self._build_tune_tab(tune_tab)
+        self._build_motors_tab(self.motors_tab)
         self.log_text = tk.Text(log_tab, height=14, state="disabled")
         self.log_text.pack(fill="both", expand=True)
+        self.after(100, self._pump_ui_queue)
+
+    def _pump_ui_queue(self):
+        try:
+            while True:
+                kind, payload = self._ui_queue.get_nowait()
+                if kind == "log":
+                    self._append(self.log_text, str(payload) + "\n")
+                elif kind == "motor_ui":
+                    self._update_motor_ui(payload)
+                elif kind == "motor_lost":
+                    self._motor_link_lost()
+        except queue.Empty:
+            pass
+        self.after(100, self._pump_ui_queue)
+
+    def _queue_log(self, msg):
+        self._ui_queue.put(("log", msg))
 
     def _build_settings_tab(self, parent):
         canvas = tk.Canvas(parent, highlightthickness=0)
@@ -146,6 +188,317 @@ class App(tk.Tk):
                               "p=pause, #=sharp, .=dotted)").pack(
                                   anchor="w", pady=4)
         self._tune_initial = ""
+
+    def _build_motors_tab(self, parent):
+        frame = ttk.Frame(parent, padding=8)
+        frame.pack(fill="both", expand=True)
+        tk.Label(frame, fg="#b00020",
+                 text="WARNING: motor test spins real motors. Remove "
+                      "props before enabling. FC must be disarmed; "
+                      "battery power is required for motors to turn."
+                 ).pack(anchor="w")
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=6)
+        self.motor_mode_btn = ttk.Button(
+            row, text="Switch FC to motor mode (MSP)",
+            command=lambda: self.run_bg(self.switch_to_motor_mode))
+        self.motor_mode_btn.pack(side="left")
+        self.passthrough_btn = ttk.Button(
+            row, text="Back to ESC passthrough",
+            command=lambda: self.run_bg(self.switch_to_passthrough),
+            state="disabled")
+        self.passthrough_btn.pack(side="left", padx=6)
+        self.motor_status = ttk.Label(
+            row, text="Connect in FC passthrough mode first, then "
+                      "switch here for motor test.")
+        self.motor_status.pack(side="left", padx=6)
+
+        safety_row = ttk.Frame(frame)
+        safety_row.pack(fill="x", pady=4)
+        self.motor_safety_var = tk.BooleanVar(value=False)
+        self.motor_safety_btn = ttk.Checkbutton(
+            safety_row,
+            text="I understand the risks - props removed, enable "
+                 "motor test",
+            variable=self.motor_safety_var,
+            command=self._on_motor_safety, state="disabled")
+        self.motor_safety_btn.pack(side="left")
+        ttk.Button(safety_row, text="STOP all motors",
+                   command=self._on_motor_stop).pack(side="left", padx=12)
+        self.motor_battery = ttk.Label(safety_row, text="")
+        self.motor_battery.pack(side="left", padx=6)
+
+        # Sliders are (re)built when the FC reports its motor count.
+        self.motor_sliders_frame = ttk.Frame(frame)
+        self.motor_sliders_frame.pack(fill="both", expand=True, pady=6)
+        self._motor_slider_vars = []
+        self._motor_value_labels = []
+        self._motor_telemetry_labels = []
+        self._build_motor_sliders(4)
+
+    def _build_motor_sliders(self, motor_count):
+        for child in self.motor_sliders_frame.winfo_children():
+            child.destroy()
+        self._motor_slider_vars = []
+        self._motor_value_labels = []
+        self._motor_telemetry_labels = []
+
+        def add_slider(column, title, on_change):
+            cell = ttk.Frame(self.motor_sliders_frame, padding=4)
+            cell.grid(row=0, column=column, sticky="n", padx=8)
+            ttk.Label(cell, text=title).pack()
+            var = tk.IntVar(value=motors_mod.MOTOR_MIN)
+            scale = tk.Scale(cell, from_=motors_mod.MOTOR_MAX,
+                             to=motors_mod.MOTOR_MIN, resolution=1,
+                             orient="vertical", length=240,
+                             variable=var, showvalue=False,
+                             state="disabled",
+                             command=lambda _v, f=on_change: f())
+            scale.pack()
+            value = ttk.Label(cell, text=str(motors_mod.MOTOR_MIN))
+            value.pack()
+            telemetry = ttk.Label(cell, text="", justify="center")
+            telemetry.pack()
+            return var, scale, value, telemetry
+
+        (self._master_var, self._master_scale,
+         self._master_value_label, _t) = add_slider(
+            0, "Master", self._on_master_slider)
+        for i in range(motor_count):
+            var, scale, value, telemetry = add_slider(
+                i + 1, f"Motor {i + 1}",
+                lambda i=i: self._on_motor_slider(i))
+            self._motor_slider_vars.append(var)
+            self._motor_value_labels.append(value)
+            self._motor_telemetry_labels.append(telemetry)
+            if not hasattr(self, "_motor_scales"):
+                self._motor_scales = []
+            if i == 0:
+                self._motor_scales = []
+            self._motor_scales.append(scale)
+
+    def _set_motor_sliders_enabled(self, enabled):
+        state = "normal" if enabled else "disabled"
+        self._master_scale.configure(state=state)
+        for scale in getattr(self, "_motor_scales", []):
+            scale.configure(state=state)
+
+    def _reset_motor_sliders(self):
+        self._master_var.set(motors_mod.MOTOR_MIN)
+        self._master_value_label.configure(text=str(motors_mod.MOTOR_MIN))
+        for var, label in zip(self._motor_slider_vars,
+                              self._motor_value_labels):
+            var.set(motors_mod.MOTOR_MIN)
+            label.configure(text=str(motors_mod.MOTOR_MIN))
+
+    def _on_motor_slider(self, index):
+        value = self._motor_slider_vars[index].get()
+        self._motor_value_labels[index].configure(text=str(value))
+        if self.motor_session is not None:
+            self.motor_session.set_value(index, value)
+
+    def _on_master_slider(self):
+        value = self._master_var.get()
+        self._master_value_label.configure(text=str(value))
+        for var, label in zip(self._motor_slider_vars,
+                              self._motor_value_labels):
+            var.set(value)
+            label.configure(text=str(value))
+        if self.motor_session is not None:
+            self.motor_session.set_master(value)
+
+    def _on_motor_safety(self):
+        on = self.motor_safety_var.get()
+        session = self.motor_session
+        if session is None:
+            self.motor_safety_var.set(False)
+            return
+        if on:
+            if not session.set_safety(True):
+                self.motor_safety_var.set(False)
+                messagebox.showwarning(
+                    "universalUI",
+                    "FC is ARMED. Disarm before motor test.")
+                return
+            self._set_motor_sliders_enabled(True)
+        else:
+            self._set_motor_sliders_enabled(False)
+            self._reset_motor_sliders()
+            # Sending the stop frame must not race the poll thread.
+            def _stop():
+                with self._msp_lock:
+                    try:
+                        session.set_safety(False)
+                    except Exception as e:
+                        self._queue_log(f"motor stop send failed: {e}")
+            threading.Thread(target=_stop, daemon=True).start()
+
+    def _on_motor_stop(self):
+        self._reset_motor_sliders()
+        session = self.motor_session
+        if session is None:
+            return
+        def _stop():
+            with self._msp_lock:
+                try:
+                    session.stop()
+                    self._queue_log("motors stopped (all 1000)")
+                except Exception as e:
+                    self._queue_log(f"motor stop send failed: {e}")
+        threading.Thread(target=_stop, daemon=True).start()
+
+    def _on_tab_changed(self, _event=None):
+        # Like Betaflight Configurator, leaving the Motors tab ends
+        # the motor test: safety switch off, sliders reset, stop sent.
+        try:
+            current = self.notebook.select()
+        except tk.TclError:
+            return
+        if current != str(self.motors_tab) \
+                and self.motor_safety_var.get():
+            self.motor_safety_var.set(False)
+            self._on_motor_safety()
+            self.log("left Motors tab: motor test disabled")
+
+    # ---------- motor mode switching ----------
+    def switch_to_motor_mode(self):
+        if self.transport is None or self.fc_link != "passthrough":
+            raise RuntimeError(
+                "Connect in FC passthrough mode first, then switch "
+                "to motor mode")
+        msp = MspClient(self.transport, self.log)
+        with self._msp_lock:
+            msp.exit_passthrough()
+            try:
+                config = motors_mod.parse_motor_config(
+                    msp.request(motors_mod.MSP_MOTOR_CONFIG, timeout=1.0))
+            except Exception as e:
+                config = {"motor_count": 0}
+                self.log(f"MSP_MOTOR_CONFIG unavailable ({e}); "
+                         "assuming ESC count motors")
+            motor_count = config.get("motor_count") or self.esc_count or 4
+            session = motors_mod.MotorSession(msp, motor_count,
+                                      self._queue_log)
+            session.tick()  # first status/outputs/telemetry read
+        self.motor_session = session
+        self.fc_link = "msp"
+        self._motor_poll_stop.clear()
+        self._motor_thread = threading.Thread(
+            target=self._motor_poll_loop, daemon=True)
+        self._motor_thread.start()
+
+        def _ui():
+            self._build_motor_sliders(session.motor_count)
+            self.motor_safety_var.set(False)
+            self.motor_safety_btn.configure(state="normal")
+            self.motor_mode_btn.configure(state="disabled")
+            self.passthrough_btn.configure(state="normal")
+            self.motor_status.configure(
+                text=f"Motor mode (MSP): {session.motor_count} motors, "
+                     f"minthrottle {config.get('min_throttle')} "
+                     f"maxthrottle {config.get('max_throttle')} "
+                     f"mincommand {config.get('min_command')}"
+                     + (" - ARMED, disarm to test" if session.armed
+                        else " - disarmed"))
+        self.after(0, _ui)
+        self.log("FC switched to MSP motor mode; ESC Read/Save/Flash "
+                 "are unavailable until switching back to passthrough")
+
+    def switch_to_passthrough(self):
+        if self.transport is None or self.fc_link != "msp":
+            raise RuntimeError("FC is not in MSP motor mode")
+        self._stop_motor_polling()
+        session, self.motor_session = self.motor_session, None
+        if session is not None and session.safety:
+            try:
+                session.set_safety(False)
+            except Exception as e:
+                self._queue_log(f"motor stop send failed: {e}")
+        msp = MspClient(self.transport, self.log)
+        with self._msp_lock:
+            self.esc_count = msp.enter_passthrough() or self.esc_count
+        self.client = FourWayClient(self.transport, self.log)
+        self.fc_link = "passthrough"
+
+        def _ui():
+            self.motor_safety_var.set(False)
+            self.motor_safety_btn.configure(state="disabled")
+            self._set_motor_sliders_enabled(False)
+            self._reset_motor_sliders()
+            self.motor_mode_btn.configure(state="normal")
+            self.passthrough_btn.configure(state="disabled")
+            self.motor_status.configure(
+                text="ESC passthrough mode. Power-cycle the ESC, "
+                     "then Read.")
+        self.after(0, _ui)
+        self.log(f"back to ESC passthrough, ESC count {self.esc_count}; "
+                 "power-cycle the ESC before Read if its bootloader "
+                 "window has passed")
+
+    def _stop_motor_polling(self):
+        self._motor_poll_stop.set()
+        thread, self._motor_thread = self._motor_thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=3.0)
+
+    def _motor_poll_loop(self):
+        while not self._motor_poll_stop.is_set():
+            session = self.motor_session
+            if session is None or self.fc_link != "msp":
+                return
+            try:
+                with self._msp_lock:
+                    session.tick()
+            except Exception as e:
+                self._queue_log(f"motor poll failed: {e}; "
+                                "motor test disabled")
+                self._ui_queue.put(("motor_lost", None))
+                return
+            self._ui_queue.put(("motor_ui", session))
+            self._motor_poll_stop.wait(0.2)
+
+    def _motor_link_lost(self):
+        self.motor_safety_var.set(False)
+        self._set_motor_sliders_enabled(False)
+        self._reset_motor_sliders()
+        if self.motor_session is not None:
+            self.motor_session.safety = False
+            self.motor_session.values = [motors_mod.MOTOR_MIN] * \
+                motors_mod.MAX_MOTORS
+        self.motor_status.configure(
+            text="Motor link lost. Switch back to passthrough or "
+                 "disconnect/reconnect.")
+
+    def _update_motor_ui(self, session):
+        if session is not self.motor_session:
+            return
+        if session.armed and self.motor_safety_var.get():
+            self.motor_safety_var.set(False)
+            self._set_motor_sliders_enabled(False)
+            self._reset_motor_sliders()
+        battery = session.battery or {}
+        parts = ["ARMED" if session.armed else "disarmed"]
+        if battery.get("voltage") is not None:
+            parts.append(f"{battery['voltage']:.2f} V")
+        if battery.get("current") is not None:
+            parts.append(f"{battery['current']:.2f} A")
+        if battery.get("mah_drawn") is not None:
+            parts.append(f"{battery['mah_drawn']} mAh")
+        self.motor_battery.configure(text="  ".join(parts))
+        for i, label in enumerate(self._motor_telemetry_labels):
+            lines = []
+            if i < len(session.outputs):
+                lines.append(f"out {session.outputs[i]}")
+            if i < len(session.telemetry):
+                t = session.telemetry[i]
+                lines.append(f"R {t['rpm']} rpm")
+                lines.append(f"E {t['invalid_percent']:.2f}%")
+                if t["temperature"]:
+                    lines.append(f"T {t['temperature']} C")
+                if t["voltage"]:
+                    lines.append(f"{t['voltage']:.2f} V "
+                                 f"{t['current']:.2f} A")
+            label.configure(text="\n".join(lines))
 
     def _set_tune_text(self, text):
         self.tune_text.delete("1.0", "end")
@@ -369,7 +722,19 @@ class App(tk.Tk):
         self.destroy()
 
     def _disconnect(self):
-        if self.client is not None:
+        if self.fc_link == "msp":
+            # Stop motors before dropping the link; older Betaflight
+            # keeps the last motor_disarmed values if USB just goes
+            # away, so never close the port with sliders raised.
+            self._stop_motor_polling()
+            session, self.motor_session = self.motor_session, None
+            if session is not None and session.safety:
+                try:
+                    with self._msp_lock:
+                        session.set_safety(False)
+                except Exception:
+                    pass
+        elif self.client is not None:
             try:
                 self.client.exit()
             except Exception:
@@ -377,9 +742,20 @@ class App(tk.Tk):
         if self.transport is not None:
             self.transport.close()
         self.client = self.transport = None
+        self.fc_link = None
+        self.motor_session = None
         self.layout = None
         self.settings_buffer = None
         self.connect_btn.configure(text="Connect", state="normal")
+        self.motor_safety_var.set(False)
+        self.motor_safety_btn.configure(state="disabled")
+        self._set_motor_sliders_enabled(False)
+        self._reset_motor_sliders()
+        self.motor_mode_btn.configure(state="normal")
+        self.passthrough_btn.configure(state="disabled")
+        self.motor_status.configure(
+            text="Connect in FC passthrough mode first, then "
+                 "switch here for motor test.")
 
     def toggle_connect(self):
         if self._connecting:
@@ -407,13 +783,16 @@ class App(tk.Tk):
                 info = MspClient(transport, self.log).handshake()
                 self.esc_count = info["esc_count"] or 4
                 client = FourWayClient(transport, self.log)
+                self.fc_link = "passthrough"
                 self.log(f"4-way ready, ESC count {self.esc_count}")
                 self.after(0, lambda: self.esc_box.configure(
                     values=list(range(1, self.esc_count + 1))))
             else:
                 self.esc_count = 1
                 client = DirectClient(transport, self.log)
-                self.log("direct mode ready (19200)")
+                self.fc_link = None
+                self.log("direct mode ready (19200); Motors tab "
+                         "needs an FC connection")
         except Exception:
             # Critical: release the COM port on any open/handshake failure.
             # Leaving it open makes every later Connect fail with
@@ -421,6 +800,7 @@ class App(tk.Tk):
             if transport is not None:
                 transport.close()
             self.client = self.transport = None
+            self.fc_link = None
             self.after(0, lambda: self.connect_btn.configure(
                 text="Connect", state="normal"))
             raise
@@ -437,6 +817,10 @@ class App(tk.Tk):
         return max(0, self.esc_var.get() - 1)
 
     def _require_client(self):
+        if self.fc_link == "msp":
+            raise RuntimeError(
+                "FC is in MSP motor mode; switch back to ESC "
+                "passthrough (Motors tab) before Read/Save/Flash")
         if self.client is None:
             raise RuntimeError("not connected")
         return self.client

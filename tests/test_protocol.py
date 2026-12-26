@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from universal_ui import esc as esc_mod
+from universal_ui import motors as motors_mod
 from universal_ui.crc import crc16_bootloader, crc16_xmodem
 from universal_ui.direct import DirectClient
 from universal_ui.fourway import FourWayClient, build_frame as fw_frame
@@ -658,3 +659,172 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(back[2], 99)
         self.assertEqual(
             esc.flash[0xE000 + settings_mod.LAYOUT["MOTOR_DIRECTION"][0]], 1)
+
+
+class FakeMotorFc:
+    """Betaflight FC in MSP mode with motor test endpoints."""
+
+    def __init__(self, armed=False, telemetry=True):
+        self.armed = armed
+        self.telemetry = telemetry
+        self.set_motor_payloads = []
+        self.requests = []
+
+    def handler(self, data):
+        assert data.startswith(b"$M<"), data.hex()
+        cmd, size = data[4], data[3]
+        payload = data[5:5 + size]
+        self.requests.append(cmd)
+        if cmd == 1:    # MSP_API_VERSION
+            return msp_reply(cmd, bytes([0, 1, 46]))
+        if cmd == 101:  # MSP_STATUS
+            flags = 1 if self.armed else 0
+            return msp_reply(cmd, struct.pack("<HHHIBH",
+                                              100, 0, 0xFF, flags, 0, 12))
+        if cmd == 104:  # MSP_MOTOR
+            values = [1000] * 8
+            if self.set_motor_payloads:
+                values = list(struct.unpack(
+                    "<8H", self.set_motor_payloads[-1]))
+            return msp_reply(cmd, struct.pack("<8H", *values))
+        if cmd == 110:  # MSP_ANALOG: 16.8V, 250mAh, rssi, 1.23A, 16.80V
+            return msp_reply(cmd, struct.pack("<BHHhH", 168, 250, 900,
+                                              123, 1680))
+        if cmd == 131:  # MSP_MOTOR_CONFIG
+            return msp_reply(cmd, struct.pack("<HHHBBBB", 1070, 2000,
+                                              1000, 4, 14, 1, 0))
+        if cmd == 139:  # MSP_MOTOR_TELEMETRY
+            if not self.telemetry:
+                body = bytes([0, cmd])
+                chk = body[0] ^ body[1]
+                return b"$M!" + body + bytes([chk])
+            out = bytes([4])
+            for i in range(4):
+                out += struct.pack("<IHBHHH", 12000 + i, 25, 40,
+                                   1680, 150, 250)
+            return msp_reply(cmd, out)
+        if cmd == 214:  # MSP_SET_MOTOR
+            self.set_motor_payloads.append(payload)
+            return msp_reply(cmd, b"")
+        return b""
+
+
+class TestMotors(unittest.TestCase):
+    def test_set_motor_payload_clamps_and_pads(self):
+        payload = motors_mod.build_set_motor_payload([900, 1500, 2500])
+        self.assertEqual(struct.unpack("<8H", payload),
+                         (1000, 1500, 2000, 1000, 1000, 1000, 1000, 1000))
+
+    def test_parse_config_status_telemetry_analog(self):
+        cfg = motors_mod.parse_motor_config(
+            struct.pack("<HHHBBBB", 1070, 2000, 1000, 4, 14, 1, 0))
+        self.assertEqual(cfg["motor_count"], 4)
+        self.assertEqual(cfg["min_throttle"], 1070)
+        self.assertTrue(cfg["dshot_telemetry"])
+        status = motors_mod.parse_status(
+            struct.pack("<HHHIBH", 100, 0, 0xFF, 1, 0, 12))
+        self.assertTrue(status["armed"])
+        self.assertEqual(status["cpu_load"], 12)
+        telemetry = motors_mod.parse_motor_telemetry(
+            bytes([2]) + struct.pack("<IHBHHH", 12000, 25, 40, 1680,
+                                     150, 250)
+            + struct.pack("<IHBHHH", 0, 10000, 0, 0, 0, 0))
+        self.assertEqual(telemetry[0]["rpm"], 12000)
+        self.assertEqual(telemetry[0]["invalid_percent"], 0.25)
+        self.assertEqual(telemetry[1]["invalid_percent"], 100.0)
+        analog = motors_mod.parse_analog(
+            struct.pack("<BHHhH", 168, 250, 900, 123, 1680))
+        self.assertEqual(analog["voltage"], 16.8)
+        self.assertEqual(analog["current"], 1.23)
+
+    def test_safety_switch_gates_values_and_stop_sends(self):
+        fc = FakeMotorFc()
+        session = motors_mod.MotorSession(
+            MspClient(FakeTransport(fc.handler)), 4)
+        # Safety off: sliders cannot raise values, tick sends nothing.
+        self.assertFalse(session.set_value(0, 1500))
+        self.assertFalse(session.set_master(1500))
+        session.tick()
+        self.assertEqual(fc.set_motor_payloads, [])
+        self.assertEqual(session.telemetry[0]["rpm"], 12000)
+        self.assertEqual(session.battery["voltage"], 16.8)
+        # Safety on: values go out on tick, master sets all motors.
+        self.assertTrue(session.set_safety(True))
+        self.assertTrue(session.set_master(1300))
+        session.tick()
+        self.assertEqual(struct.unpack("<8H", fc.set_motor_payloads[-1]),
+                         (1300, 1300, 1300, 1300, 1000, 1000, 1000, 1000))
+        self.assertEqual(session.outputs[:4], [1300] * 4)
+        # Safety off: immediate stop frame, values reset.
+        session.set_safety(False)
+        self.assertEqual(struct.unpack("<8H", fc.set_motor_payloads[-1]),
+                         (1000,) * 8)
+        self.assertEqual(session.values, [1000] * 8)
+
+    def test_armed_forces_safety_off_and_refuses_enable(self):
+        fc = FakeMotorFc()
+        session = motors_mod.MotorSession(
+            MspClient(FakeTransport(fc.handler)), 4)
+        session.set_safety(True)
+        session.set_value(0, 1800)
+        fc.armed = True
+        session.tick()
+        self.assertFalse(session.safety)
+        self.assertEqual(session.values, [1000] * 8)
+        # No raised value was sent in the armed tick.
+        for payload in fc.set_motor_payloads:
+            self.assertEqual(struct.unpack("<8H", payload)[0], 1000)
+        self.assertFalse(session.set_safety(True))
+
+    def test_telemetry_unsupported_tolerated_once(self):
+        fc = FakeMotorFc(telemetry=False)
+        session = motors_mod.MotorSession(
+            MspClient(FakeTransport(fc.handler)), 4)
+        session.tick()
+        session.tick()
+        self.assertEqual(session.telemetry, [])
+        self.assertEqual(fc.requests.count(139), 1)
+
+    def test_passthrough_msp_roundtrip_for_motor_mode(self):
+        # Connect enters passthrough; Motors tab exits to MSP and can
+        # re-enter passthrough afterwards on the same transport.
+        esc = FakeEsc()
+        fc = FakeMotorFc()
+        state = {"4way": False}
+
+        def handler(data):
+            if data.startswith(b"$M<"):
+                cmd = data[4]
+                if cmd == 2:
+                    return msp_reply(cmd, b"BTFL")
+                if cmd == 3:
+                    return msp_reply(cmd, bytes([4, 5, 0]))
+                if cmd == 4:
+                    return msp_reply(cmd, b"TEST" + bytes(8))
+                if cmd == 245:
+                    state["4way"] = True
+                    return msp_reply(cmd, bytes([4]))
+                return fc.handler(data)
+            if data[:2] == bytes([0x2F, 0x34]):  # INTERFACE_EXIT
+                state["4way"] = False
+                return fourway_reply(0x34, 0, b"\x00")
+            if state["4way"]:
+                return esc.handle_4way(data)
+            return b""
+
+        transport = FakeTransport(handler)
+        msp = MspClient(transport)
+        info = msp.handshake(passthrough_delay=0)
+        self.assertEqual(info["esc_count"], 4)
+        self.assertTrue(state["4way"])
+        msp.exit_passthrough(settle_delay=0)
+        self.assertFalse(state["4way"])
+        session = motors_mod.MotorSession(msp, 4)
+        session.set_safety(True)
+        session.set_value(1, 1200)
+        session.tick()
+        self.assertEqual(struct.unpack("<8H", fc.set_motor_payloads[-1])[1],
+                         1200)
+        session.set_safety(False)
+        self.assertEqual(msp.enter_passthrough(passthrough_delay=0), 4)
+        self.assertTrue(state["4way"])
