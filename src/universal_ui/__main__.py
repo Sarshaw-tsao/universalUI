@@ -11,6 +11,7 @@ import argparse
 import sys
 
 from . import esc as esc_mod
+from . import settings as settings_mod
 from .direct import DirectClient
 from .fourway import FourWayClient
 from .hexfile import load_firmware_segments
@@ -37,7 +38,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("gui")
     sub.add_parser("ports")
-    for name in ("read", "flash", "backup", "restore"):
+    for name in ("read", "flash", "backup", "restore", "settings"):
         sp = sub.add_parser(name)
         sp.add_argument("--port", required=True)
         sp.add_argument("--mode", choices=["fc", "direct"], default="fc")
@@ -73,15 +74,35 @@ def main(argv=None):
                 progress=lambda d, t: print(f"\r{d}/{t}", end=""),
                 verify=True, log=print)
             print("\nflash complete")
+        elif args.cmd == "settings":
+            buffer = esc_mod.read_settings(client, settings_mod.EEPROM_SIZE)
+            values = settings_mod.parse_settings(buffer)
+            print(f"firmware v{values.get('MAIN_REVISION', 0)}."
+                  f"{values.get('SUB_REVISION', 0):02d} EEPROM layout "
+                  f"v{values.get('LAYOUT_REVISION', 0)}")
+            specs = settings_mod.field_specs(
+                values.get("LAYOUT_REVISION", 0),
+                (values.get("MAIN_REVISION", 0),
+                 values.get("SUB_REVISION", 0)))
+            for spec in specs:
+                raw = values.get(spec.key)
+                if raw is not None:
+                    print(f"{spec.label}: "
+                          f"{spec.format_display(spec.to_display(raw))} "
+                          f"(raw {raw})")
+            tune = settings_mod.melody_to_rtttl(
+                values.get("STARTUP_MELODY", bytes(128)))
+            print(f"Startup tune: {tune or '(default beeps)'}")
         elif args.cmd == "backup":
-            blob = esc_mod.read_settings(client, 256)
+            blob = esc_mod.read_settings(client, settings_mod.EEPROM_SIZE)
             with open(args.file, "wb") as f:
                 f.write(blob)
             print(f"saved {len(blob)} bytes to {args.file}")
         elif args.cmd == "restore":
             with open(args.file, "rb") as f:
                 blob = f.read()
-            esc_mod.write_settings(client, blob)
+            esc_mod.write_settings(client, blob[:settings_mod.EEPROM_SIZE],
+                                   layout=layout, log=print)
             print("settings restored")
     finally:
         try:

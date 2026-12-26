@@ -543,3 +543,118 @@ class TestInitFlashTiming(unittest.TestCase):
             info = MspClient(FakeTransport(handler)).handshake()
         self.assertEqual(info["esc_count"], 4)
         sleep.assert_called_once_with(2.0)
+
+
+from universal_ui import settings as settings_mod
+
+
+def sample_settings():
+    buf = bytearray([0xFF] * 192)
+    buf[0] = 1            # boot byte
+    buf[1] = 4            # layout revision
+    buf[2] = 13           # bootloader revision
+    buf[3], buf[4] = 2, 22
+    for key, raw in settings_mod.DEFAULT_RAW.items():
+        buf[settings_mod.LAYOUT[key][0]] = raw
+    buf[0x30:0xB0] = settings_mod.rtttl_to_melody(
+        "Tune:d=4,o=5,b=120:c,e,g")
+    buf[0xB0:0xC0] = bytes(range(16))  # CAN block
+    return bytes(buf)
+
+
+class TestSettings(unittest.TestCase):
+    def test_specs_cover_all_official_fields(self):
+        specs = settings_mod.field_specs(4, (2, 22))
+        keys = {s.key for s in specs}
+        official = set(settings_mod.LAYOUT) - set(settings_mod.HEADER_KEYS) \
+            - {"STARTUP_MELODY", "CAN_SETTINGS"}
+        self.assertEqual(keys, official)
+
+    def test_version_gating(self):
+        old = {s.key for s in settings_mod.field_specs(2, (2, 17))}
+        self.assertNotIn("MAX_RAMP", old)
+        self.assertNotIn("DEMAG_COMPENSATION", old)
+        self.assertNotIn("BRAKE_ON_ZERO_THROTTLE", old)
+        new = {s.key for s in settings_mod.field_specs(4, (2, 22))}
+        self.assertIn("DEMAG_COMPENSATION", new)
+
+    def test_parse_sanitize_and_display(self):
+        buf = bytearray(sample_settings())
+        buf[settings_mod.LAYOUT["SINE_MODE_RANGE"][0]] = 99
+        buf[settings_mod.LAYOUT["TEMPERATURE_LIMIT"][0]] = 200
+        values = settings_mod.parse_settings(bytes(buf))
+        self.assertEqual(values["SINE_MODE_RANGE"], 5)
+        self.assertEqual(values["TEMPERATURE_LIMIT"], 255)
+        self.assertEqual(values["LAYOUT_REVISION"], 4)
+        specs = {s.key: s for s in settings_mod.field_specs(4, (2, 22))}
+        kv = specs["MOTOR_KV"]
+        self.assertEqual(kv.to_display(49), 1980)
+        self.assertEqual(kv.to_raw(1980), 49)
+        timing = specs["TIMING_ADVANCE"]
+        self.assertEqual(timing.to_display(26), 16)
+        self.assertEqual(timing.format_display(16), "15 °")
+        servo = specs["SERVO_LOW_THRESHOLD"]
+        self.assertEqual(servo.to_display(125), 1000)
+        self.assertEqual(servo.to_raw(1000), 125)
+
+    def test_encode_only_changed_preserves_can_and_header(self):
+        original = sample_settings()
+        out = settings_mod.encode_settings(
+            original, {"MOTOR_DIRECTION": 1, "MOTOR_KV": 50})
+        self.assertEqual(out[settings_mod.LAYOUT["MOTOR_DIRECTION"][0]], 1)
+        self.assertEqual(out[0xB0:0xC0], bytes(range(16)))
+        self.assertEqual(out[:5], original[:5])
+        diff = [i for i in range(192) if out[i] != original[i]]
+        self.assertEqual(diff, sorted([
+            settings_mod.LAYOUT["MOTOR_DIRECTION"][0],
+            settings_mod.LAYOUT["MOTOR_KV"][0]]))
+
+    def test_rtttl_known_vector_and_roundtrip(self):
+        # bluejay-rtttl-parse README example, first bytes.
+        data = settings_mod.rtttl_to_melody(
+            "Back to the Future:d=16,o=5,b=200:4g.,p,4c.,p,2f#.,p,g.")
+        self.assertEqual(list(data[:12]),
+                         [0, 200, 5, 16, 255, 35, 98, 35, 75, 0, 235, 61])
+        tune = "Tune:d=4,o=5,b=120:c,e,g,c6"
+        back = settings_mod.melody_to_rtttl(
+            settings_mod.rtttl_to_melody(tune))
+        self.assertIn("b=120", back)
+        self.assertIn("c", back)
+        # Re-encoding the decoded text yields the same melody bytes.
+        self.assertEqual(settings_mod.rtttl_to_melody(back),
+                         settings_mod.rtttl_to_melody(tune))
+
+    def test_tune_clear_and_errors(self):
+        self.assertEqual(settings_mod.rtttl_to_melody(""),
+                         bytes([0xFF]) * 128)
+        self.assertEqual(
+            settings_mod.melody_to_rtttl(bytes([0xFF]) * 128), "")
+        with self.assertRaises(settings_mod.SettingsError):
+            settings_mod.rtttl_to_melody("not a tune")
+        with self.assertRaises(settings_mod.SettingsError):
+            settings_mod.rtttl_to_melody(
+                "Long:d=32,o=5,b=25:" + ",".join(["c"] * 200))
+
+    def test_write_settings_verify_excludes_bootloader_rev(self):
+        esc = FakeEsc()
+        esc.flash[0xE000:0xE000 + 192] = sample_settings()
+        transport = FakeTransport(esc.handle_4way)
+        client = FourWayClient(transport, lambda m: None)
+        client.init_flash(0)
+        layout = esc_mod.read_devinfo(client)
+        new = settings_mod.encode_settings(
+            sample_settings(), {"MOTOR_DIRECTION": 1})
+        # Simulate STM32C5 bootloader overwriting byte 2 on write.
+        orig_write = esc.handle_4way
+
+        def handle(frame):
+            reply = orig_write(frame)
+            if frame[1] == 0x3B:
+                esc.flash[0xE002] = 99
+            return reply
+
+        transport.handler = handle
+        back = esc_mod.write_settings(client, new, layout=layout)
+        self.assertEqual(back[2], 99)
+        self.assertEqual(
+            esc.flash[0xE000 + settings_mod.LAYOUT["MOTOR_DIRECTION"][0]], 1)

@@ -108,19 +108,39 @@ def read_region(client, address: int, length: int, progress=None) -> bytes:
     return bytes(out)
 
 
-def read_settings(client, length: int = 256) -> bytes:
-    """Raw EEPROM/settings backup (structured editing is TODO)."""
+def read_settings(client, length: int = 192) -> bytes:
+    """Raw EEPROM/settings block (192 bytes: settings + tune + CAN)."""
     return read_region(client, MAGIC_EEPROM, length)
 
 
-def write_settings(client, data: bytes, progress=None):
-    """Restore raw settings. Writes in 128-byte chunks at EEPROM magic
-    for the first chunk; subsequent chunks need real addresses, so the
-    caller should pass a client already positioned via layout. Here we
-    use devinfo eeprom_start for addressing."""
-    layout = read_devinfo(client)
+def write_settings(client, data: bytes, progress=None, layout=None,
+                   verify: bool = True, log=lambda m: None):
+    """Write the settings block at the layout EEPROM address.
+
+    Official configurator writeSettings: InitFlash, write the whole
+    192-byte block, read it back (its compare is commented out; we
+    verify). Byte 2 (BOOT_LOADER_REVISION) is excluded from the
+    compare: some bootloaders (STM32C5) overwrite it with their own
+    version on every EEPROM write. Returns the readback bytes.
+    """
+    if layout is None:
+        layout = read_devinfo(client)
     base = layout["eeprom_start"] >> layout["address_shift"]
+    data = bytes(data[:192])
     write_region(client, base, data, progress)
+    if not verify:
+        return data
+    back = read_region(client, base, len(data))
+    for i, (a, b) in enumerate(zip(back, data)):
+        if a != b and i != 2:
+            raise EscError(
+                f"settings verify mismatch at byte {i}: "
+                f"wrote 0x{b:02X} read 0x{a:02X}")
+    if len(back) > 2 and back[2] != data[2]:
+        log(f"note: bootloader set BOOT_LOADER_REVISION byte to "
+            f"{back[2]} (was {data[2]})")
+    log("settings verify OK")
+    return back
 
 
 def write_region(client, address: int, data: bytes, progress=None,

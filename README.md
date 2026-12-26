@@ -18,8 +18,22 @@ SET_ADDRESS/READ/PROG、CRC16、FC 40ms ACK 窗口）。
   「firmware ends 0xE000, past file-name/EEPROM area」），區域
   安全檢查（拒寫 bootloader 區與 EEPROM/settings 區、拒絕跨越
   file-name 區的連續映像）、進度條、寫後 readback verify
-- **Settings 備份/還原**：EEPROM 區 raw 256 bytes 備份成 `.bin`
-  與還原（結構化參數編輯為 TODO，見下方未驗證/待辦）
+- **ESC 參數調整（Settings 分頁）**：對齊官方 AM32 configurator
+  全部欄位（Essentials/Motor/Extended/Limits/Current control/
+  Sinusoidal Startup/Brake/Servo，含 Reversed、3D mode、Protocol、
+  timing、KV/poles、PWM type/frequency、demag、ramp、電流 PID、
+  電壓/溫度/電流限制、煞車、servo 門檻等），依 EEPROM layout
+  版本與 firmware 版本 gating（v3/v4、2.19/2.22 新欄位）。
+  Read 後自動載入；Save settings 先列出變更確認，只寫有改的
+  欄位（header/reserved/CAN block 原樣保留），寫後 readback
+  verify（byte 2 bootloader revision 除外，STM32C5 bootloader
+  會覆寫）。Load defaults 只把預設值載入編輯器，不直接寫入
+- **Startup tune（Tune 分頁）**：RTTTL 文字編輯 128-byte 開機
+  音樂（Bluejay 格式，與官方 configurator 同轉換），含 preset
+  與 Clear（空 = 預設 beeps）；太長會報錯不靜默截斷
+- **Settings 備份/還原**：EEPROM 區 raw 192 bytes
+  （settings+tune+CAN）備份成 `.bin` 與還原（舊 256-byte 備份
+  只寫前 192 bytes）
 - **Direct 直連模式**：USB-UART 轉接器接 ESC 訊號線，19200，
   直接講 bootloader 協定（BootInit/SET_ADDRESS/READ/SET_BUFFER/
   payload/PROG_FLASH），不經 FC
@@ -47,6 +61,7 @@ py -m universal_ui ports
 py -m universal_ui read  --port COM5 --mode fc --esc 0
 py -m universal_ui flash --port COM5 --mode fc --esc 0 firmware.hex
 py -m universal_ui read  --port COM6 --mode direct
+py -m universal_ui settings --port COM5 --mode fc --esc 0
 py -m universal_ui backup  --port COM5 --mode fc --esc 0 esc0-settings.bin
 py -m universal_ui restore --port COM5 --mode fc --esc 0 esc0-settings.bin
 ```
@@ -70,7 +85,7 @@ build_windows.bat
 
 - [ ] 真實 Betaflight FC + AM32 ESC 硬體實測（read/flash/settings）
 - [ ] Direct 模式 USB-UART 電氣相容（idle high、推挽/開漏）
-- [ ] AM32 settings 結構化編輯（方向、煞車、KV、timing 等欄位）
+- [ ] ESC 參數 Save / tune 寫入硬體實測（Read 已通）
 - [ ] 多 ESC 一次 Read All、firmware 版本顯示
 - [ ] PyInstaller exe 在乾淨 Windows 實測
 

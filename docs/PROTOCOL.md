@@ -57,3 +57,29 @@ firmware_start/filename_start/eeprom_start/tune_start（LE u16，
 已 shift 的 protocol address）。
 
 64K 原生 layout：app 0x4000、file name 0xDFE0、EEPROM 0xE000。
+
+## Settings / tune (EEPROM block, 192 bytes)
+
+Mirrors official am32-configurator `src/eeprom.ts` + firmware
+`EEprom_t`: bytes 0-4 header (boot byte, layout revision,
+bootloader revision, firmware main/sub), 5-14 v3/v4 fields
+(max ramp, minimum duty, stick calibration, absolute cutoff,
+current PID, active brake, brake-on-zero-throttle, demag),
+17-47 classic fields (direction, 3D, sine, complementary/variable
+PWM, stuck/stall, timing, PWM freq, startup power, KV, poles,
+brake, beep, telemetry, servo thresholds, voltage cutoff,
+RC car, hall, sine range/power, brake strengths, temp/current
+limits, protocol, auto advance), 48-175 startup tune (128 B),
+176-191 CAN block (passed through untouched).
+
+Save writes the whole block at the devinfo EEPROM address and
+verifies by readback, excluding byte 2 (some bootloaders overwrite
+BOOT_LOADER_REVISION on EEPROM write). Only user-changed fields
+are overwritten in the read-back buffer, so header/reserved/CAN
+bytes survive.
+
+Tune format (Bluejay, via bluejay-rtttl-parse): header
+[bpm hi, bpm lo, default octave, default duration], then
+(Temp4, Temp3) pairs; Temp3 = round(1e6/(freq*24.72) - 399.3/24.72),
+Temp4 = pulse count; Temp3=0 is a pause of Temp4 ms. Cleared
+tune = 128 x 0xFF (default beeps).
