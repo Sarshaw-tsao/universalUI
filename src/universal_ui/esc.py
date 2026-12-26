@@ -241,10 +241,26 @@ def init_flash_scan(client, preferred: int, count: int, log=lambda m: None,
     Order matters for bootloaders with a short entry window
     (STM32C5: auto-jumps to the app 3 s after power-up without a
     session). Probe the preferred channel, then keep probing only
-    it every ~250 ms (the official retry cadence; a signature
-    burst lands inside any 3 s window ~12 times) while telling
-    the user to power-cycle the ESC now; scan the other channels
-    only after the wait, for the wrong-channel case.
+    it while telling the user to power-cycle the ESC now; scan
+    the other channels only after the wait, for the wrong-channel
+    case.
+
+    Wait-probe cadence (bench 2026-12-26, after one successful
+    read at this cadence the same board then ACK_D'd every probe
+    at 40-45 ms through a power-cycle during the wait, while the
+    official configurator still found it): a fixed 250 ms sleep
+    after a ~40 ms probe repeats every ~290 ms, near-commensurate
+    with the STM32C5 bootloader's idle main-loop cycle (~300 ms
+    pre-session RX timeout + autojump sampling, which can eat
+    burst bytes while it samples). Near-equal periods phase-lock:
+    bursts keep arriving at the same point of the bootloader loop
+    instead of sweeping it, and a 3 s window only gets ~10
+    bursts. Each probe here waits for the FC's full ACK_D reply
+    before the next is sent, so denser probing cannot queue
+    frames in the FC (the earlier backlog failure was sending
+    retries before the FC finished probing). Probe back-to-back
+    with a short, varying inter-probe delay: ~30 bursts inside a
+    3 s window, at continually shifting phase.
 
     Logging: one line per probe flooded the log (~8 lines/s) and
     scrolled the power-cycle prompt away before the user could
@@ -286,6 +302,12 @@ def init_flash_scan(client, preferred: int, count: int, log=lambda m: None,
             "window <<<")
         deadline = time.monotonic() + wait_seconds
         next_status = time.monotonic() + 5.0
+        # Varying short delays: dense enough for ~30 bursts in a
+        # 3 s bootloader window, incommensurate with the
+        # bootloader's ~302 ms idle loop so burst phase sweeps
+        # instead of locking (see docstring).
+        delays = (0.03, 0.07, 0.11, 0.05, 0.09, 0.04, 0.13, 0.06)
+        n = 0
         while time.monotonic() < deadline:
             data, last, ms = probe(preferred, quiet=True)
             if data is not None:
@@ -299,7 +321,8 @@ def init_flash_scan(client, preferred: int, count: int, log=lambda m: None,
                     f"({deadline - now:.0f}s left, last probe "
                     f"{ms:.0f}ms) <<<")
                 next_status = now + 5.0
-            time.sleep(0.25)
+            time.sleep(delays[n % len(delays)])
+            n += 1
     others = [i for i in range(max(count, 1)) if i != preferred]
     for idx in others:
         data, last, _ms = probe(idx)

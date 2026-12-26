@@ -101,7 +101,11 @@ py -m unittest discover -s tests -v
   跳 app）。Read 不送 `cmd_InterfaceSetMode`，與官方 configurator
   序列一致、由 Betaflight autodetect（舊版先 pin imARM_BLB 的做法
   已移除，2026-12-26 實測官方不送此幀且搜得到同一塊板）；選定
-  ESC 沒回答時會在該 channel 上每 250ms 持續探測 30 秒，log 出現
+  ESC 沒回答時會在該 channel 上密集變間隔持續探測 30 秒（舊版固定
+  250ms 間隔＋約 40ms probe ≈290ms，與 STM32C5 bootloader 約 302ms
+  idle 主迴圈近同週期、burst 相位鎖死，2026-12-26 實測等待期間斷電
+  重上電仍全 ACK_D 40–45ms；新版每次等 FC 完整 ACK_D 回覆才送下一次，
+  不會在 FC 佇列積壓，3 秒視窗內約 30 次 burst 且相位持續掃動），log 出現
   `>>> power-cycle the ESC now` 時把 ESC 斷電重上電即可被抓到，
   不必搶在 3 秒內按 Read；等待期間不逐次印 log（舊版每 0.13 秒
   一行把提示洗掉），只每 5 秒重印提示與剩餘秒數。探測耗時以 ms

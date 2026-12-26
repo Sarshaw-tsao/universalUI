@@ -401,6 +401,37 @@ class TestInitFlashScan(unittest.TestCase):
         self.assertEqual(
             len([m for m in logs if "no answer" in m]), 1)
 
+    def test_wait_probe_cadence_dense_and_varying(self):
+        # Bench 2026-12-26: fixed 250 ms sleep + ~40 ms probe
+        # (~290 ms period) ACK_D'd every probe at 40-45 ms through
+        # a power-cycle during the wait, after one earlier success
+        # at the same cadence; official configurator still found
+        # the board. ~290 ms is near-commensurate with the STM32C5
+        # bootloader's ~302 ms idle loop (300 ms RX timeout +
+        # autojump sampling), so bursts phase-lock instead of
+        # sweeping, and a 3 s window gets only ~10 bursts. Wait
+        # probing must be dense and varying; each probe waits for
+        # the FC's ACK_D, so density cannot queue frames.
+        from unittest import mock
+        calls = {"n": 0}
+
+        class LateEsc:
+            def init_flash(self, idx):
+                calls["n"] += 1
+                if calls["n"] < 10:
+                    raise Exception("ACK_D_GENERAL_ERROR (0x0F)")
+                return bytes([0x06, 0x15, 0x0F, 0x04])
+
+        sleeps = []
+        with mock.patch.object(esc_mod.time, "sleep",
+                               side_effect=sleeps.append):
+            idx, _ = esc_mod.init_flash_scan(
+                LateEsc(), preferred=0, count=1, wait_seconds=30)
+        self.assertEqual(idx, 0)
+        self.assertTrue(sleeps)
+        self.assertTrue(all(s < 0.25 for s in sleeps))
+        self.assertGreater(len(set(sleeps)), 1)
+
     def test_scan_aborts_on_disconnect(self):
         # Bench 2026-12-26: Disconnect during scan closed the port;
         # remaining channels reported NoneType reset_input_buffer.
