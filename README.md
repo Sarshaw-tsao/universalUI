@@ -9,7 +9,7 @@ SET_ADDRESS/READ/PROG、CRC16、FC 40ms ACK 窗口）。
 
 - **FC passthrough 連線**：USB 連 Betaflight/iNav FC，MSP 握手
   （API/variant/version/board）→ `MSP_SET_4WAY_IF` → 4-way 協定
-- **ESC 搜尋/Read**：`cmd_DeviceInitFlash` 選 ESC 0–7，讀
+- **ESC 搜尋/Read**：`cmd_DeviceInitFlash` 選 ESC 1–8（顯示編號，4-way channel 為 0-based，ESC 1 = channel 0；Read 會自動掃描全部 channel），讀
   deviceInfo（signature/pin code/protocol version）、devinfo
   struct（magic 0x23，firmware/filename/eeprom 位址）、file name
 - **刷 firmware**：本地 `.hex`（Intel HEX）/`.bin`，區域安全檢查
@@ -90,3 +90,10 @@ py -m unittest discover -s tests -v
 - 若仍 timeout：確認 COM port 是 FC（不是 ST-LINK VCP 等其他裝置）、
   FC 有供電、Betaflight/AM32 configurator 與 serial monitor 已關閉；
   仍不行就 FC 斷電重連再 Connect。
+- `cmd_DeviceInitFlash` 回 `ACK_D_GENERAL_ERROR (0x0F)`：FC 沒收到
+  ESC 的 deviceInfo。常見原因：ESC 編號選錯（官方 configurator 顯示
+  ESC 1 = channel 0，本程式已改 1-based 顯示並在 Read 時掃描全部
+  channel）、ESC 沒供電（需電池）、訊號線沒接到馬達輸出、或 ESC
+  已離開 bootloader 視窗（例如 STM32C5 bootloader 開機 3 秒後自動
+  跳 app，須 ESC 斷電重上電後立即 Read）。InitFlash 等待已拉長到
+  10 秒並在重試間停頓，避免 PC 重試幀撞上 FC 還在進行的 BootInit。

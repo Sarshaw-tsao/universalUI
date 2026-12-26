@@ -56,9 +56,11 @@ class App(tk.Tk):
         mid = ttk.Frame(self, padding=8)
         mid.pack(fill="x")
         ttk.Label(mid, text="ESC:").pack(side="left")
-        self.esc_var = tk.IntVar(value=0)
+        # Display ESC 1..N like official configurators; the 4-way
+        # channel param is 0-based (ESC 1 = channel 0).
+        self.esc_var = tk.IntVar(value=1)
         self.esc_box = ttk.Combobox(mid, textvariable=self.esc_var, width=6,
-                                    values=list(range(8)), state="readonly")
+                                    values=list(range(1, 9)), state="readonly")
         self.esc_box.pack(side="left", padx=4)
         for label, fn in [("Read ESC", self.read_esc),
                           ("Flash firmware...", self.flash),
@@ -156,6 +158,8 @@ class App(tk.Tk):
                 self.esc_count = info["esc_count"] or 4
                 client = FourWayClient(transport, self.log)
                 self.log(f"4-way ready, ESC count {self.esc_count}")
+                self.after(0, lambda: self.esc_box.configure(
+                    values=list(range(1, self.esc_count + 1))))
             else:
                 self.esc_count = 1
                 client = DirectClient(transport, self.log)
@@ -178,6 +182,10 @@ class App(tk.Tk):
             text="Disconnect", state="normal"))
         self.read_esc()
 
+    def _esc_index(self):
+        """0-based 4-way channel for the displayed ESC number."""
+        return max(0, self.esc_var.get() - 1)
+
     def _require_client(self):
         if self.client is None:
             raise RuntimeError("not connected")
@@ -186,9 +194,12 @@ class App(tk.Tk):
     # ---------- operations ----------
     def read_esc(self):
         client = self._require_client()
-        esc_idx = self.esc_var.get()
-        self.log(f"sending cmd_DeviceInitFlash (ESC {esc_idx})...")
-        data = client.init_flash(esc_idx)
+        esc_idx = self._esc_index()
+        self.log(f"sending cmd_DeviceInitFlash (ESC {esc_idx + 1}, "
+                 f"channel {esc_idx})...")
+        esc_idx, data = esc_mod.init_flash_scan(
+            client, esc_idx, self.esc_count or 1, log=self.log)
+        self.after(0, lambda: self.esc_var.set(esc_idx + 1))
         info = esc_mod.parse_device_info(data)
         self.log(f"deviceInfo {data.hex()} signature 0x{info['signature']:04X} "
                  f"pin 0x{info['pin_code']:02X} protocol v{info['protocol_version']}")
@@ -199,7 +210,7 @@ class App(tk.Tk):
         except Exception as e:
             self.log(f"file name read failed: {e}")
         lines = [
-            f"ESC {esc_idx}  signature 0x{info['signature']:04X}  "
+            f"ESC {esc_idx + 1}  signature 0x{info['signature']:04X}  "
             f"pin_code 0x{info['pin_code']:02X}  protocol v{info['protocol_version']}",
             f"file name: {name or '(empty)'}",
             f"layout ({self.layout['source']}): firmware 0x{self.layout['firmware_start']:X} "
@@ -225,14 +236,14 @@ class App(tk.Tk):
                 "Props off / motor power as required. This overwrites app firmware."):
             return
         # Re-init the selected ESC right before flashing.
-        client.init_flash(self.esc_var.get())
+        client.init_flash(self._esc_index())
         esc_mod.flash_firmware(client, start, data, self.layout,
                                progress=self._progress, verify=True, log=self.log)
         self.log("flash complete")
 
     def backup_settings(self):
         client = self._require_client()
-        client.init_flash(self.esc_var.get())
+        client.init_flash(self._esc_index())
         data = esc_mod.read_settings(client, 256)
         path = filedialog.asksaveasfilename(
             title="Save settings backup", defaultextension=".bin",
@@ -253,7 +264,7 @@ class App(tk.Tk):
                                    f"Write {len(data)} settings bytes to "
                                    f"ESC {self.esc_var.get()}?"):
             return
-        client.init_flash(self.esc_var.get())
+        client.init_flash(self._esc_index())
         esc_mod.write_settings(client, data, progress=self._progress)
         self.log("settings restored")
 

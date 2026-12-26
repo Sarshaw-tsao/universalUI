@@ -143,3 +143,34 @@ def read_file_name(client) -> str:
     raw = client.read(MAGIC_FILE_NAME, 32)
     raw = raw.split(b"\x00")[0].rstrip(b"\xff")
     return raw.decode("ascii", "replace").strip()
+
+
+def init_flash_scan(client, preferred: int, count: int, log=lambda m: None):
+    """InitFlash on the preferred channel, then scan the others.
+
+    ESC numbering trap (bench 2026-12-26): configurators label ESCs
+    1..N but the 4-way channel param is 0-based, so a board wired to
+    motor output 1 answers on channel 0. Selecting the wrong channel
+    gives ACK_D_GENERAL_ERROR (0x0F) from the FC, indistinguishable
+    from an unpowered ESC. Scanning all reported channels separates
+    "wrong channel" from "no ESC answers anywhere".
+    Returns (channel_index_0based, deviceInfo_bytes).
+    """
+    order = [preferred] + [i for i in range(max(count, 1)) if i != preferred]
+    last = None
+    for idx in order:
+        try:
+            data = client.init_flash(idx)
+        except Exception as e:
+            last = e
+            log(f"ESC {idx + 1} (channel {idx}): no answer ({e})")
+            continue
+        if idx != preferred:
+            log(f"ESC found on channel {idx} (ESC {idx + 1}), "
+                f"not channel {preferred}")
+        return idx, data
+    raise EscError(
+        f"no ESC answered InitFlash on any of {len(order)} channel(s); "
+        f"last error: {last}. Check ESC power (battery), signal wire "
+        "to a motor output, and that the ESC is in its bootloader "
+        "window (power-cycle the ESC and Read immediately).")

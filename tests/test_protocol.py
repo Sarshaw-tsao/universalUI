@@ -74,7 +74,9 @@ class FakeEsc:
         params = frame[5:5 + plen]
         crc = (frame[5 + plen] << 8) | frame[6 + plen]
         assert crc16_xmodem(frame[:5 + plen]) == crc
-        if cmd == 0x37:  # InitFlash
+        if cmd == 0x37:  # InitFlash; only channel 0 has an ESC
+            if params[0] != 0:
+                return fourway_reply(cmd, 0, b"", ack=0x0F)
             return fourway_reply(cmd, 0, bytes([0x34, 0x37, 0x31, 0x16,
                                                 0x15, 0x06, 0x06, 0x03]))
         if cmd == 0x3A:  # Read
@@ -248,3 +250,22 @@ class TestReconnectRecovery(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 SerialTransport("COM17", 115200)
         self.assertIn("COM17", str(ctx.exception))
+
+
+class TestInitFlashScan(unittest.TestCase):
+    def test_scan_finds_channel0_when_preferred_wrong(self):
+        # Bench 2026-12-26: GUI showed ESC 1 but sent channel 1;
+        # board on motor output 1 answers channel 0 only -> ACK_D.
+        esc = FakeEsc()
+        t = FakeTransport(lambda data: esc.handle_4way(data))
+        client = FourWayClient(t)
+        idx, data = esc_mod.init_flash_scan(client, preferred=1, count=4)
+        self.assertEqual(idx, 0)
+        self.assertEqual(esc_mod.parse_device_info(data)["signature"], 0x1506)
+
+    def test_scan_all_fail_raises_with_hint(self):
+        t = FakeTransport(lambda data: fourway_reply(0x37, 0, b"", ack=0x0F))
+        client = FourWayClient(t)
+        with self.assertRaises(esc_mod.EscError) as ctx:
+            esc_mod.init_flash_scan(client, preferred=0, count=2)
+        self.assertIn("no ESC answered", str(ctx.exception))

@@ -14,6 +14,8 @@ FC; the ESC side must acknowledge identical re-writes immediately
 timeouts and retry a failed DeviceWrite once with identical data.
 """
 
+import time
+
 from .crc import crc16_xmodem
 
 CMD_INTERFACE_TEST_ALIVE = 0x30
@@ -108,7 +110,8 @@ class FourWayClient:
         return None
 
     def command(self, cmd: int, address: int = 0, params: bytes = b"",
-                timeout: float = 3.0, retries: int = 1):
+                timeout: float = 3.0, retries: int = 1,
+                retry_delay: float = 0.0):
         last = None
         for attempt in range(retries + 1):
             self.t.reset_input()
@@ -117,12 +120,16 @@ class FourWayClient:
                 _addr, data, ack = self._read_response(cmd, timeout)
             except TimeoutError as e:
                 last = e
+                if retry_delay and attempt < retries:
+                    time.sleep(retry_delay)
                 continue
             if ack != ACK_OK:
                 last = FourWayError(cmd, ack)
                 # A general error on write can be the FC retry window
                 # expiring while the ESC actually wrote the data;
                 # identical re-write is idempotent on AM32.
+                if retry_delay and attempt < retries:
+                    time.sleep(retry_delay)
                 continue
             return data
         raise last
@@ -154,8 +161,13 @@ class FourWayClient:
         Returns deviceInfo bytes (AM32: '4','7','1',pin,flash_code,
         0x06,0x06,protocol_version[,0x30]).
         """
+        # The FC itself retries BootInit towards the ESC before it
+        # answers ACK_D_GENERAL_ERROR; a short PC-side timeout makes
+        # our retry frame collide with that still-running attempt
+        # (observed: "no response" then ACK_D on the next try).
+        # Wait long enough for the FC to finish, pause between tries.
         return self.command(CMD_DEVICE_INIT_FLASH, params=bytes([esc]),
-                            timeout=5.0, retries=2)
+                            timeout=10.0, retries=1, retry_delay=0.5)
 
     def read(self, address: int, length: int) -> bytes:
         if not 1 <= length <= 256:
