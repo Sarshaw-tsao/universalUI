@@ -1,4 +1,4 @@
-"""CLI entry: python -m universal_ui [gui|ports|read|flash|backup|restore]
+"""Aeroprobing Inc. CLI entry: python -m universal_ui [gui|ports|read|flash|backup|restore]
 
 Examples (Windows):
   python -m universal_ui gui
@@ -34,7 +34,9 @@ def connect(port, mode):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="universal-ui")
+    p = argparse.ArgumentParser(
+        prog="aeroprobing-inc",
+        description="Aeroprobing Inc. offline ESC configurator")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("gui")
     sub.add_parser("ports")

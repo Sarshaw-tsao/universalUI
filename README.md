@@ -1,9 +1,14 @@
-# universalUI — 本地化 AM32 Configurator（Windows，離線）
+# Aeroprobing Inc. — 本地化 ESC Configurator（Windows，離線）
 
-不用連網、不用瀏覽器的 AM32 ESC 設定/刷機程式初版。功能對齊
-AM32 configurator 核心流程，協定依 2026-12-24 FRDM-MCXA174
+不用連網、不用瀏覽器的 Aeroprobing Inc. ESC 設定/刷機程式初版。
+相容 AM32 ESC，功能對齊 AM32 configurator 核心流程，協定依 2026-12-24 FRDM-MCXA174
 bootloader 實測研究（19200 passthrough、BootInit、deviceInfo、
 SET_ADDRESS/READ/PROG、CRC16、FC 40ms ACK 窗口）。
+
+介面採 GTA VI / Vice City 設定選單風格：日落漸層 header
+（棕櫚剪影、太陽）、深紫面板、霓虹粉/青/橙點綴、大寫斜體
+選單分頁（SETTINGS / TUNE / MOTORS / LOG）。純樣式，原創繪製，
+無遊戲素材；功能與操作不變。
 
 ## 功能（初版 v0.1）
 
@@ -88,7 +93,7 @@ py -m universal_ui restore --port COM5 --mode fc --esc 0 esc0-settings.bin
 
 ```bat
 build_windows.bat
-:: 產出 dist\universalUI.exe
+:: 產出 dist\AeroprobingInc.exe
 ```
 
 ## 安全提醒

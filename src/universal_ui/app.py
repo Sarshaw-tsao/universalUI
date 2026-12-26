@@ -1,4 +1,6 @@
-"""universalUI - offline AM32 configurator (Windows PC).
+"""Aeroprobing Inc. - offline ESC configurator (Windows PC).
+
+AM32-compatible ESC configuration/flashing tool.
 
 GUI: tkinter (stdlib, no extra GUI dependency) + pyserial.
 Two connection modes:
@@ -23,6 +25,7 @@ from .hexfile import load_firmware_segments
 from .msp import MspClient
 from .transport import SerialTransport, list_ports
 
+APP_NAME = "Aeroprobing Inc."
 BAUD_FC = 115200
 BAUD_DIRECT = 19200
 
@@ -30,7 +33,7 @@ BAUD_DIRECT = 19200
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("universalUI - AM32 Configurator (offline)")
+        self.title(f"{APP_NAME} - ESC Configurator (offline)")
         self.geometry("1080x760")
         self.minsize(900, 620)
         self.client = None
@@ -68,12 +71,25 @@ class App(tk.Tk):
         self._build()
 
     # ---------- UI ----------
-    # Palette: deep navy header, blue accent, light grey cards.
+    # GTA VI / Vice City settings-menu inspired theme: sunset
+    # gradient header with palm silhouettes, deep-purple panels,
+    # neon pink / cyan / orange accents, bold-italic uppercase
+    # menu tabs. Original artwork drawn on a canvas; no game assets.
     # ttk "clam" is the theme that honours these colours on both
     # Windows and Linux; the native Windows theme ignores most.
-    ACCENT = "#2563eb"
-    HEADER_BG = "#16233f"
-    CARD_BG = "#f3f5f9"
+    BG = "#150e24"          # deep purple-black page background
+    PANEL = "#221638"       # card / panel
+    PANEL_ALT = "#2b1c47"   # raised panel, hover
+    INPUT_BG = "#180f2e"    # entry / combobox field
+    BORDER = "#4a2f73"
+    TEXT = "#f5eefc"
+    MUTED = "#b8a8d9"
+    ACCENT = "#ff2e88"      # neon pink (primary)
+    ACCENT_HOT = "#ff5aa5"
+    CYAN = "#2ee6d6"        # Vice City teal
+    ORANGE = "#ff9a3d"      # sunset orange
+    CARD_BG = BG
+    HEADER_BG = "#2a1454"
 
     def _apply_style(self):
         style = ttk.Style(self)
@@ -82,85 +98,211 @@ class App(tk.Tk):
         except tk.TclError:
             pass
         base = ("Segoe UI", 10)
-        style.configure(".", font=base, background=self.CARD_BG,
-                        foreground="#1f2937")
-        style.configure("TFrame", background=self.CARD_BG)
-        style.configure("TLabel", background=self.CARD_BG)
-        style.configure("Header.TFrame", background=self.HEADER_BG)
-        style.configure("Header.TLabel", background=self.HEADER_BG,
-                        foreground="#ffffff",
-                        font=("Segoe UI", 15, "bold"))
-        style.configure("HeaderSub.TLabel", background=self.HEADER_BG,
-                        foreground="#aebbd6", font=("Segoe UI", 9))
-        style.configure("Card.TFrame", background="#ffffff",
+        style.configure(".", font=base, background=self.BG,
+                        foreground=self.TEXT,
+                        bordercolor=self.BORDER,
+                        darkcolor=self.BG, lightcolor=self.PANEL_ALT,
+                        troughcolor=self.INPUT_BG,
+                        selectbackground=self.ACCENT,
+                        selectforeground="#ffffff",
+                        fieldbackground=self.INPUT_BG,
+                        insertcolor=self.CYAN)
+        style.configure("TFrame", background=self.BG)
+        style.configure("TLabel", background=self.BG,
+                        foreground=self.TEXT)
+        style.configure("Card.TFrame", background=self.PANEL,
                         relief="solid", borderwidth=1,
-                        bordercolor="#d7dde8")
-        style.configure("Card.TLabel", background="#ffffff")
-        style.configure("Field.TLabel", background="#ffffff",
-                        foreground="#4b5563", font=("Segoe UI", 9))
-        style.configure("Group.TLabelframe", background="#ffffff",
-                        bordercolor="#d7dde8")
+                        bordercolor=self.BORDER)
+        style.configure("Card.TLabel", background=self.PANEL,
+                        foreground=self.TEXT)
+        style.configure("Field.TLabel", background=self.PANEL,
+                        foreground=self.MUTED, font=("Segoe UI", 9))
+        style.configure("Group.TLabelframe", background=self.PANEL,
+                        bordercolor=self.BORDER, relief="solid",
+                        borderwidth=1)
         style.configure("Group.TLabelframe.Label",
-                        background="#ffffff", foreground=self.ACCENT,
+                        background=self.PANEL, foreground=self.CYAN,
+                        font=("Segoe UI", 10, "bold italic"))
+        style.configure("TButton", padding=(12, 6),
+                        background=self.PANEL_ALT,
+                        foreground=self.TEXT,
+                        bordercolor=self.BORDER,
                         font=("Segoe UI", 10, "bold"))
-        style.configure("TButton", padding=(10, 5),
-                        background="#e8edf5", bordercolor="#c3ccdd")
         style.map("TButton",
-                  background=[("active", "#dbe5f7"),
-                              ("disabled", "#eef1f6")])
+                  background=[("active", "#3d2566"),
+                              ("pressed", self.ACCENT),
+                              ("disabled", "#1d1332")],
+                  foreground=[("active", "#ffffff"),
+                              ("disabled", "#6f5f96")])
         style.configure("Accent.TButton", background=self.ACCENT,
                         foreground="#ffffff",
-                        font=("Segoe UI", 10, "bold"),
-                        bordercolor=self.ACCENT)
+                        font=("Segoe UI", 10, "bold italic"),
+                        bordercolor=self.ACCENT_HOT)
         style.map("Accent.TButton",
-                  background=[("active", "#1d4fd0"),
-                              ("disabled", "#9db9ec")])
-        style.configure("Danger.TButton", background="#b00020",
+                  background=[("active", self.ACCENT_HOT),
+                              ("pressed", "#d91e6e"),
+                              ("disabled", "#5c2444")],
+                  foreground=[("disabled", "#c9a3bc")])
+        style.configure("Danger.TButton", background="#c21847",
                         foreground="#ffffff",
-                        font=("Segoe UI", 10, "bold"),
-                        bordercolor="#b00020")
+                        font=("Segoe UI", 10, "bold italic"),
+                        bordercolor="#ff5a76")
         style.map("Danger.TButton",
-                  background=[("active", "#8f001b")])
-        style.configure("TNotebook", background=self.CARD_BG,
-                        borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(16, 7),
-                        font=("Segoe UI", 10, "bold"),
-                        background="#dde4ef")
+                  background=[("active", "#e0245e"),
+                              ("pressed", "#8f0f34")])
+        # Menu tabs like a game settings screen: uppercase,
+        # bold italic, selected tab filled neon pink.
+        style.configure("TNotebook", background=self.BG,
+                        borderwidth=0, tabmargins=(2, 6, 2, 0))
+        style.configure("TNotebook.Tab", padding=(22, 9),
+                        font=("Segoe UI", 11, "bold italic"),
+                        background=self.PANEL,
+                        foreground=self.MUTED,
+                        bordercolor=self.BORDER)
         style.map("TNotebook.Tab",
-                  background=[("selected", "#ffffff")],
-                  foreground=[("selected", self.ACCENT)])
+                  background=[("selected", self.ACCENT),
+                              ("active", self.PANEL_ALT)],
+                  foreground=[("selected", "#ffffff"),
+                              ("active", self.CYAN)])
         style.configure("Horizontal.TProgressbar",
-                        background=self.ACCENT, troughcolor="#dde4ef",
-                        borderwidth=0, thickness=8)
-        style.configure("Status.TLabel", background="#e8edf5",
-                        foreground="#374151", font=("Segoe UI", 9),
-                        padding=(8, 4))
-        style.configure("MotorValue.TLabel", background="#ffffff",
-                        font=("Segoe UI", 13, "bold"),
-                        foreground=self.ACCENT)
-        style.configure("MotorTitle.TLabel", background="#ffffff",
-                        font=("Segoe UI", 10, "bold"))
-        style.configure("Telemetry.TLabel", background="#ffffff",
-                        font=("Consolas", 9), foreground="#4b5563")
-        style.configure("TCheckbutton", background="#ffffff")
-        style.configure("TRadiobutton", background="#ffffff")
-        style.configure("TCombobox", fieldbackground="#ffffff")
-        style.configure("TSpinbox", fieldbackground="#ffffff")
-        style.configure("Warning.TLabel", background="#fdecea",
-                        foreground="#b00020",
-                        font=("Segoe UI", 10, "bold"), padding=(8, 6))
-        self.configure(background=self.CARD_BG)
+                        background=self.ACCENT,
+                        troughcolor=self.INPUT_BG,
+                        bordercolor=self.BORDER,
+                        borderwidth=1, thickness=10)
+        style.configure("Status.TLabel", background="#1d1236",
+                        foreground=self.CYAN,
+                        font=("Segoe UI", 9, "bold"),
+                        padding=(10, 5))
+        style.configure("MotorValue.TLabel", background=self.PANEL,
+                        font=("Segoe UI", 15, "bold italic"),
+                        foreground=self.ACCENT_HOT)
+        style.configure("MotorTitle.TLabel", background=self.PANEL,
+                        foreground=self.TEXT,
+                        font=("Segoe UI", 10, "bold italic"))
+        style.configure("Telemetry.TLabel", background=self.PANEL,
+                        font=("Consolas", 9), foreground=self.CYAN)
+        style.configure("TCheckbutton", background=self.PANEL,
+                        foreground=self.TEXT,
+                        indicatorbackground=self.INPUT_BG,
+                        indicatorforeground=self.ACCENT)
+        style.map("TCheckbutton",
+                  background=[("active", self.PANEL)],
+                  indicatorbackground=[("selected", self.ACCENT)])
+        style.configure("TRadiobutton", background=self.PANEL,
+                        foreground=self.TEXT,
+                        indicatorbackground=self.INPUT_BG,
+                        indicatorforeground=self.ACCENT)
+        style.map("TRadiobutton",
+                  background=[("active", self.PANEL)],
+                  indicatorbackground=[("selected", self.ACCENT)])
+        for cls in ("TCombobox", "TSpinbox", "TEntry"):
+            style.configure(cls, fieldbackground=self.INPUT_BG,
+                            foreground=self.TEXT,
+                            bordercolor=self.BORDER,
+                            arrowcolor=self.ACCENT_HOT,
+                            insertcolor=self.CYAN,
+                            selectbackground=self.ACCENT,
+                            selectforeground="#ffffff")
+            style.map(cls,
+                      fieldbackground=[("readonly", self.INPUT_BG),
+                                       ("disabled", "#1d1332")],
+                      foreground=[("disabled", "#6f5f96")])
+        style.configure("Vertical.TScrollbar",
+                        background=self.PANEL_ALT,
+                        troughcolor=self.INPUT_BG,
+                        bordercolor=self.BORDER,
+                        arrowcolor=self.ACCENT_HOT)
+        style.map("Vertical.TScrollbar",
+                  background=[("active", self.ACCENT)])
+        style.configure("Warning.TLabel", background="#3d1030",
+                        foreground="#ffb3c8",
+                        font=("Segoe UI", 10, "bold"),
+                        padding=(10, 7))
+        self.configure(background=self.BG)
+
+    # Sunset header: vertical purple -> magenta -> orange gradient,
+    # pale sun disc, dark palm silhouettes, italic display title.
+    _SUNSET = ("#1d0b3d", "#341261", "#571b7d", "#8a1c7c",
+               "#c22174", "#ff2e72", "#ff6a4d", "#ff9a3d")
+
+    def _draw_header(self, event=None):
+        canvas = self._header_canvas
+        w = max(canvas.winfo_width(), 200)
+        h = 88
+        canvas.delete("all")
+        # Smooth-interpolated sunset gradient (24 bands).
+        stops = [tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+                 for c in self._SUNSET]
+        bands = 24
+        for i in range(bands):
+            t = i / (bands - 1) * (len(stops) - 1)
+            lo = int(t)
+            hi = min(lo + 1, len(stops) - 1)
+            f = t - lo
+            rgb = tuple(round(stops[lo][k] + (stops[hi][k] - stops[lo][k]) * f)
+                        for k in range(3))
+            y0 = h * i // bands
+            y1 = h * (i + 1) // bands + 1
+            canvas.create_rectangle(0, y0, w, y1,
+                                    fill="#%02x%02x%02x" % rgb, width=0)
+        # Sun disc, low on the horizon, right of centre, with
+        # retro horizontal slits across its lower half.
+        sx, sy, r = w - 210, 58, 34
+        canvas.create_oval(sx - r, sy - r, sx + r, sy + r,
+                           fill="#ffd9a0", width=0)
+        for j, slit_y in enumerate(range(sy + 4, sy + r, 7)):
+            canvas.create_rectangle(sx - r, slit_y, sx + r,
+                                    slit_y + 2 + j,
+                                    fill="#ff6a4d", width=0)
+        canvas.create_oval(sx - r, sy - r, sx + r, sy + r,
+                           outline="#fff3d6", width=2)
+        # Horizon glow line.
+        canvas.create_rectangle(0, h - 4, w, h, fill="#2ee6d6", width=0)
+        self._draw_palm(canvas, w - 96, h, 1.0)
+        self._draw_palm(canvas, w - 52, h, 0.72)
+        # Title with neon shadow.
+        canvas.create_text(23, 33, anchor="w", text=APP_NAME,
+                           fill="#2ee6d6",
+                           font=("Segoe UI", 26, "bold italic"))
+        canvas.create_text(20, 30, anchor="w", text=APP_NAME,
+                           fill="#ffffff",
+                           font=("Segoe UI", 26, "bold italic"))
+        canvas.create_text(
+            22, 62, anchor="w",
+            text="E S C   C O N F I G U R A T O R   ·   O F F L I N E",
+            fill="#ffe3f1", font=("Segoe UI", 10, "bold"))
+
+    @staticmethod
+    def _draw_palm(canvas, x, ground, scale):
+        """Dark palm silhouette: curved trunk + drooping fronds."""
+        ink = "#120826"
+        top_x = x + 16 * scale
+        top_y = ground - 62 * scale
+        canvas.create_line(x, ground, x + 4 * scale, ground - 30 * scale,
+                           top_x, top_y, fill=ink,
+                           width=max(2, int(5 * scale)), smooth=True,
+                           capstyle="round")
+        for dx, dy, cx, cy in ((-34, 12, -20, -16), (-26, 22, -18, -8),
+                               (-8, 28, -8, -14), (12, 28, 6, -14),
+                               (30, 20, 20, -10), (38, 6, 24, -16),
+                               (24, -8, 14, -18), (-20, -10, -14, -18)):
+            canvas.create_line(
+                top_x, top_y,
+                top_x + cx * scale, top_y + cy * scale,
+                top_x + dx * scale, top_y + dy * scale,
+                fill=ink, width=max(2, int(3.5 * scale)),
+                smooth=True, capstyle="round")
 
     def _set_status(self, text):
         self.after(0, lambda: self.status_var.set(text))
 
     def _build(self):
-        header = ttk.Frame(self, style="Header.TFrame", padding=(14, 10))
-        header.pack(fill="x")
-        ttk.Label(header, text="universalUI",
-                  style="Header.TLabel").pack(side="left")
-        ttk.Label(header, text="  AM32 Configurator (offline)",
-                  style="HeaderSub.TLabel").pack(side="left", pady=(6, 0))
+        self._header_canvas = tk.Canvas(self, height=88,
+                                        highlightthickness=0,
+                                        bg=self.HEADER_BG)
+        self._header_canvas.pack(fill="x")
+        self._header_canvas.bind("<Configure>", self._draw_header)
+        self.after(0, self._draw_header)
         top = ttk.Frame(self, style="Card.TFrame", padding=8)
         top.pack(fill="x", padx=8, pady=(8, 0))
         ttk.Label(top, text="Port:", style="Card.TLabel").pack(side="left")
@@ -199,8 +341,9 @@ class App(tk.Tk):
                    command=self.load_defaults).pack(side="left", padx=4)
 
         self.info = tk.Text(self, height=4, state="disabled",
-                            font=("Consolas", 10), bg="#ffffff",
-                            fg="#1f2937", relief="solid", borderwidth=1,
+                            font=("Consolas", 10), bg=self.PANEL,
+                            fg=self.TEXT,
+                            insertbackground=self.CYAN, relief="solid", borderwidth=1,
                             highlightthickness=0, padx=8, pady=6)
         self.info.pack(fill="x", padx=8, pady=(6, 0))
         self.progress = ttk.Progressbar(self, mode="determinate")
@@ -218,18 +361,18 @@ class App(tk.Tk):
         tune_tab = ttk.Frame(notebook)
         self.motors_tab = ttk.Frame(notebook)
         log_tab = ttk.Frame(notebook)
-        notebook.add(settings_tab, text="Settings")
-        notebook.add(tune_tab, text="Tune")
-        notebook.add(self.motors_tab, text="Motors")
-        notebook.add(log_tab, text="Log")
+        notebook.add(settings_tab, text="SETTINGS")
+        notebook.add(tune_tab, text="TUNE")
+        notebook.add(self.motors_tab, text="MOTORS")
+        notebook.add(log_tab, text="LOG")
         self.notebook = notebook
         notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._build_settings_tab(settings_tab)
         self._build_tune_tab(tune_tab)
         self._build_motors_tab(self.motors_tab)
         self.log_text = tk.Text(log_tab, height=14, state="disabled",
-                                font=("Consolas", 10), bg="#111827",
-                                fg="#d1d5db", insertbackground="#d1d5db",
+                                font=("Consolas", 10), bg="#0d0820",
+                                fg="#a5f3fc", insertbackground=self.CYAN,
                                 relief="flat", padx=8, pady=6)
         self.log_text.pack(fill="both", expand=True)
         self.after(100, self._pump_ui_queue)
@@ -252,7 +395,7 @@ class App(tk.Tk):
         self._ui_queue.put(("log", msg))
 
     def _build_settings_tab(self, parent):
-        canvas = tk.Canvas(parent, highlightthickness=0, bg="#ffffff")
+        canvas = tk.Canvas(parent, highlightthickness=0, bg=self.BG)
         scrollbar = ttk.Scrollbar(parent, orient="vertical",
                                   command=canvas.yview)
         canvas.configure(yscrollcommand=scrollbar.set)
@@ -289,7 +432,8 @@ class App(tk.Tk):
         ttk.Button(row, text="Clear tune",
                    command=lambda: self._set_tune_text("")).pack(side="left")
         self.tune_text = tk.Text(frame, height=6,
-                                 font=("Consolas", 11), bg="#ffffff",
+                                 font=("Consolas", 11), bg=self.INPUT_BG, fg=self.TEXT,
+                                 insertbackground=self.CYAN,
                                  relief="solid", borderwidth=1,
                                  highlightthickness=0, padx=8, pady=6)
         self.tune_text.pack(fill="x")
@@ -367,7 +511,9 @@ class App(tk.Tk):
                              to=motors_mod.MOTOR_MIN, resolution=1,
                              orient="vertical", length=190,
                              variable=var, showvalue=False,
-                             troughcolor="#dde4ef",
+                             troughcolor="#33204f",
+                             bg=self.PANEL, fg=self.TEXT,
+                             highlightthickness=0, sliderrelief="flat",
                              activebackground=self.ACCENT,
                              state="disabled",
                              command=lambda _v, f=on_change: f())
@@ -436,7 +582,7 @@ class App(tk.Tk):
             if not session.set_safety(True):
                 self.motor_safety_var.set(False)
                 messagebox.showwarning(
-                    "universalUI",
+                    APP_NAME,
                     "FC is ARMED. Disarm before motor test.")
                 return
             self._set_motor_sliders_enabled(True)
@@ -806,7 +952,7 @@ class App(tk.Tk):
 
     def load_defaults(self):
         if self.settings_buffer is None:
-            messagebox.showwarning("universalUI",
+            messagebox.showwarning(APP_NAME,
                                    "Read ESC first, then load defaults")
             return
         layout_version = self.settings_values.get("LAYOUT_REVISION", 0)
@@ -865,7 +1011,7 @@ class App(tk.Tk):
             fn()
         except Exception as e:
             self.log(f"ERROR: {e}")
-            self.after(0, lambda e=e: messagebox.showerror("universalUI", str(e)))
+            self.after(0, lambda e=e: messagebox.showerror(APP_NAME, str(e)))
         finally:
             self._op_lock.release()
 
@@ -924,7 +1070,7 @@ class App(tk.Tk):
             return
         port = self.port_var.get().strip()
         if not port:
-            messagebox.showwarning("universalUI", "Select a serial port first")
+            messagebox.showwarning(APP_NAME, "Select a serial port first")
             return
         self.run_bg(lambda: self._connect(port))
 
