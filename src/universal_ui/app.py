@@ -118,7 +118,7 @@ class App(tk.Tk):
             fn()
         except Exception as e:
             self.log(f"ERROR: {e}")
-            self.after(0, lambda: messagebox.showerror("universalUI", str(e)))
+            self.after(0, lambda e=e: messagebox.showerror("universalUI", str(e)))
         finally:
             self._op_lock.release()
 

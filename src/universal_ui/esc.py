@@ -156,30 +156,35 @@ def init_flash_scan(client, preferred: int, count: int, log=lambda m: None,
     gives ACK_D_GENERAL_ERROR (0x0F) from the FC, indistinguishable
     from an unpowered ESC.
 
+    Match the official configurator's wire sequence exactly: it
+    never sends cmd_InterfaceSetMode, it just sends InitFlash and
+    lets Betaflight autodetect. An earlier universalUI version
+    pinned imARM_BLB first on a SimonK-probe hypothesis; the
+    official tool finds the STM32C5 board on this FC without it,
+    so the extra frame is removed -- known-good sequence beats
+    hypothesis (bench 2026-12-26: every probe ACK_D in [0.0s],
+    official configurator found the same board).
+
     Order matters for bootloaders with a short entry window
     (STM32C5: auto-jumps to the app 3 s after power-up without a
-    session). Scanning every channel first, with retries, queues
-    probe frames in the FC and delays the signature bursts on the
-    ESC wire seconds behind the PC requests, so a power-cycle
-    during the wait still missed the window (bench 2026-12-26:
-    all channels ACK_D even power-cycling during the wait, while
-    the official configurator -- fresh connect, probe immediately
-    after power-cycle -- found it). So: probe the preferred
-    channel once, then keep probing only it (single attempt, FC
-    finishes each probe before the next is sent, no queue) while
-    telling the user to power-cycle the ESC now; scan the other
-    channels only after the wait, for the wrong-channel case.
-    Each probe logs its latency so the FC probe cadence is
-    visible in the log. Returns (channel_index_0based,
-    deviceInfo_bytes).
-    """
-    # Pin Betaflight to imARM_BLB so InitFlash does not burn the
-    # bootloader window on SimonK/STK probing first (AM32-only tool).
-    set_mode = getattr(client, "set_interface_mode_arm", None)
-    if set_mode is not None:
-        set_mode()
+    session). Probe the preferred channel, then keep probing only
+    it every ~250 ms (the official retry cadence; a signature
+    burst lands inside any 3 s window ~12 times) while telling
+    the user to power-cycle the ESC now; scan the other channels
+    only after the wait, for the wrong-channel case.
 
-    def probe(idx):
+    Logging: one line per probe flooded the log (~8 lines/s) and
+    scrolled the power-cycle prompt away before the user could
+    read it (bench 2026-12-26: "no power-cycle message seen",
+    it had scrolled off). Wait probes are silent; a status line
+    with the prompt repeats every 5 s. Probe latency is logged
+    in ms on the lines that do print: Betaflight's Connect()
+    probe (3 BootInit bursts + reply waits) takes ~30 ms, so a
+    ~30 ms ACK_D means the FC probed and the ESC was silent,
+    while <10 ms would mean the FC rejected without probing.
+    Returns (channel_index_0based, deviceInfo_bytes).
+    """
+    def probe(idx, quiet=False):
         t0 = time.monotonic()
         try:
             data = client.init_flash(idx)
@@ -189,31 +194,42 @@ def init_flash_scan(client, preferred: int, count: int, log=lambda m: None,
             # "no answer" with a NoneType error.
             raise EscError(str(e)) from e
         except Exception as e:
-            log(f"ESC {idx + 1} (channel {idx}): no answer ({e}) "
-                f"[{time.monotonic() - t0:.1f}s]")
-            return None, e
-        log(f"ESC {idx + 1} (channel {idx}): answered "
-            f"[{time.monotonic() - t0:.1f}s]")
-        return data, None
+            ms = (time.monotonic() - t0) * 1000
+            if not quiet:
+                log(f"ESC {idx + 1} (channel {idx}): no answer ({e}) "
+                    f"[{ms:.0f}ms]")
+            return None, e, ms
+        ms = (time.monotonic() - t0) * 1000
+        log(f"ESC {idx + 1} (channel {idx}): answered [{ms:.0f}ms]")
+        return data, None, ms
 
-    data, last = probe(preferred)
+    data, last, _ms = probe(preferred)
     if data is not None:
         return preferred, data
     if wait_seconds > 0:
-        log(f"no ESC in bootloader; probing ESC {preferred + 1} "
-            f"(channel {preferred}) for {wait_seconds:.0f}s -- "
-            "power-cycle the ESC now")
+        log(f">>> power-cycle the ESC now: probing ESC "
+            f"{preferred + 1} (channel {preferred}) for "
+            f"{wait_seconds:.0f}s, waiting for its bootloader "
+            "window <<<")
         deadline = time.monotonic() + wait_seconds
+        next_status = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            data, last = probe(preferred)
+            data, last, ms = probe(preferred, quiet=True)
             if data is not None:
                 log(f"ESC {preferred + 1} answered after "
                     "power-cycle wait")
                 return preferred, data
-            time.sleep(0.1)
+            now = time.monotonic()
+            if now >= next_status and now < deadline:
+                log(f">>> still probing ESC {preferred + 1}: "
+                    f"power-cycle the ESC now "
+                    f"({deadline - now:.0f}s left, last probe "
+                    f"{ms:.0f}ms) <<<")
+                next_status = now + 5.0
+            time.sleep(0.25)
     others = [i for i in range(max(count, 1)) if i != preferred]
     for idx in others:
-        data, last = probe(idx)
+        data, last, _ms = probe(idx)
         if data is not None:
             log(f"ESC found on channel {idx} (ESC {idx + 1}), "
                 f"not channel {preferred}")

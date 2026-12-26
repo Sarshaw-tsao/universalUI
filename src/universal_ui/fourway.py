@@ -178,31 +178,6 @@ class FourWayClient:
         except Exception:
             pass
 
-    def set_interface_mode_arm(self):
-        """cmd_InterfaceSetMode imARM_BLB (4): AM32/BLHeli_32 mode.
-
-        Betaflight's Connect() (serial_4way.c) probes SimonK/STK500
-        first on every InitFlash while CurrentInterfaceMode !=
-        imARM_BLB, sending STK sync bytes down the ESC wire and
-        burning time before the BLHeli BootInit probe. On a
-        bootloader with a short entry window (STM32C5: auto-jumps
-        to the app 3 s after power-up without a session) that extra
-        probe can push the real probe past the window, and every
-        channel then reports ACK_D_GENERAL_ERROR even though the
-        frame/CRC/address are correct (bench 2026-12-26; official
-        configurator found the same board). universalUI is AM32-only,
-        so pin the interface to ARM mode before InitFlash. Failure
-        is non-fatal: older FCs may reject the mode, InitFlash
-        autodetect still runs.
-        """
-        try:
-            self.command(CMD_INTERFACE_SET_MODE, params=b"\x04",
-                         timeout=1.0, retries=0)
-            self.log("interface mode set to imARM_BLB (AM32)")
-        except Exception as e:
-            self.log(f"interface mode set failed ({e}); "
-                     "continuing with autodetect")
-
     def device_reset(self, esc: int):
         self.command(CMD_DEVICE_RESET, params=bytes([esc]))
 

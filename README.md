@@ -95,16 +95,16 @@ py -m unittest discover -s tests -v
   ESC 1 = channel 0，本程式已改 1-based 顯示並在 Read 時掃描全部
   channel）、ESC 沒供電（需電池）、訊號線沒接到馬達輸出、或 ESC
   已離開 bootloader 視窗（例如 STM32C5 bootloader 開機 3 秒後自動
-  跳 app）。Read 現在會先送 `cmd_InterfaceSetMode` imARM_BLB，
-  避免 Betaflight 在 InitFlash 時先做 SimonK/STK 探測燒掉視窗；
-  選定 ESC 沒回答時會在該 channel 上持續探測 30 秒，log 出現
-  `power-cycle the ESC now` 時 ESC 斷電重上電即可被抓到，
-  不必搶在 3 秒內按 Read；其他 channel 在等待結束後才掃描。
-  探測為單次 6 秒 timeout（等 FC 完整個 Connect 探測才送下一
-  次）：舊版 2 秒 timeout 重試會讓探測幀在 FC 佇列積壓，
-  signature burst 落後 PC 請求數秒，等待期間斷電重上電仍錯過
-  3 秒視窗（2026-12-26 實測，官方 configurator 新連線單次
-  探測則可）。每次探測 log 附耗時，可看 FC 探測節奏。
+  跳 app）。Read 不送 `cmd_InterfaceSetMode`，與官方 configurator
+  序列一致、由 Betaflight autodetect（舊版先 pin imARM_BLB 的做法
+  已移除，2026-12-26 實測官方不送此幀且搜得到同一塊板）；選定
+  ESC 沒回答時會在該 channel 上每 250ms 持續探測 30 秒，log 出現
+  `>>> power-cycle the ESC now` 時把 ESC 斷電重上電即可被抓到，
+  不必搶在 3 秒內按 Read；等待期間不逐次印 log（舊版每 0.13 秒
+  一行把提示洗掉），只每 5 秒重印提示與剩餘秒數。探測耗時以 ms
+  顯示：Betaflight Connect 探測約 30ms，約 30ms 的 ACK_D 代表 FC
+  有探測、ESC 沒回；<10ms 才是 FC 未探測就拒絕。其他 channel 在
+  等待結束後才掃描。
 - 全 channel `no response` 但官方 configurator 搜得到（2026-12-26
   STM32C5 開發板實測）：已對齊官方序列——MSP 切換 passthrough 後
   等 2 秒才送第一個 4-way 幀、InitFlash 每 channel 2 秒 timeout
