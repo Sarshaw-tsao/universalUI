@@ -4,6 +4,14 @@ tests run without it; the GUI/CLI need it (pip install pyserial)."""
 import time
 
 
+class TransportClosed(ConnectionError):
+    """Raised when an operation runs after the port was closed
+    (e.g. user pressed Disconnect while a scan was in progress).
+    Bench 2026-12-26: without this, remaining scan channels hit
+    AttributeError: 'NoneType' object has no attribute
+    'reset_input_buffer'."""
+
+
 class SerialTransport:
     def __init__(self, port: str, baud: int):
         try:
@@ -31,16 +39,26 @@ class SerialTransport:
         except Exception:
             pass
 
+    def _require_open(self):
+        ser = self.ser
+        if ser is None:
+            raise TransportClosed(
+                "disconnected: serial port was closed during the "
+                "operation; reconnect and try again")
+        return ser
+
     def write(self, data: bytes):
-        self.ser.write(data)
-        self.ser.flush()
+        ser = self._require_open()
+        ser.write(data)
+        ser.flush()
 
     def read(self, n: int, timeout: float) -> bytes:
-        self.ser.timeout = timeout
-        return self.ser.read(n)
+        ser = self._require_open()
+        ser.timeout = timeout
+        return ser.read(n)
 
     def reset_input(self):
-        self.ser.reset_input_buffer()
+        self._require_open().reset_input_buffer()
 
     def close(self):
         # Idempotent: safe to call from every failure/disconnect path.

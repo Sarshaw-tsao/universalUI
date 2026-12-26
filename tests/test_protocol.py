@@ -269,3 +269,29 @@ class TestInitFlashScan(unittest.TestCase):
         with self.assertRaises(esc_mod.EscError) as ctx:
             esc_mod.init_flash_scan(client, preferred=0, count=2)
         self.assertIn("no ESC answered", str(ctx.exception))
+
+    def test_scan_aborts_on_disconnect(self):
+        # Bench 2026-12-26: Disconnect during scan closed the port;
+        # remaining channels reported NoneType reset_input_buffer.
+        class DeadClient:
+            def init_flash(self, idx):
+                raise ConnectionError("disconnected: serial port was closed")
+        with self.assertRaises(esc_mod.EscError) as ctx:
+            esc_mod.init_flash_scan(DeadClient(), preferred=0, count=4)
+        self.assertIn("disconnected", str(ctx.exception))
+        self.assertNotIn("no ESC answered", str(ctx.exception))
+
+    def test_closed_transport_raises_clean_error(self):
+        import types
+        from unittest import mock
+        from universal_ui.transport import SerialTransport, TransportClosed
+        fake_serial = types.SimpleNamespace(
+            Serial=mock.Mock(return_value=mock.Mock()))
+        with mock.patch.dict(sys.modules, {"serial": fake_serial}):
+            t = SerialTransport("COM17", 115200)
+            t.close()
+            for op in (lambda: t.reset_input(),
+                       lambda: t.write(b"x"),
+                       lambda: t.read(1, 0.1)):
+                with self.assertRaises(TransportClosed):
+                    op()

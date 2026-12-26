@@ -161,6 +161,11 @@ def init_flash_scan(client, preferred: int, count: int, log=lambda m: None):
     for idx in order:
         try:
             data = client.init_flash(idx)
+        except ConnectionError as e:
+            # Port closed mid-scan (Disconnect): abort immediately
+            # instead of reporting every remaining channel as
+            # "no answer" with a NoneType error.
+            raise EscError(str(e)) from e
         except Exception as e:
             last = e
             log(f"ESC {idx + 1} (channel {idx}): no answer ({e})")
