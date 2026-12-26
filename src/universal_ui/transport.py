@@ -54,8 +54,24 @@ class SerialTransport:
 
     def read(self, n: int, timeout: float) -> bytes:
         ser = self._require_open()
+        # Wait for the first byte, then drain only what has already
+        # arrived. read(512) with a long timeout can sit on a short
+        # reply (e.g. 17-byte deviceInfo) until the timeout expires
+        # on Windows, which made every attempt look like it took the
+        # full timeout and pushed retries past the FC's answer.
         ser.timeout = timeout
-        return ser.read(n)
+        first = ser.read(1)
+        if not first or n <= 1:
+            return first
+        waiting = 0
+        try:
+            waiting = ser.in_waiting
+        except Exception:
+            waiting = 0
+        if waiting > 0:
+            ser.timeout = 0
+            return first + ser.read(min(n - 1, waiting))
+        return first
 
     def reset_input(self):
         self._require_open().reset_input_buffer()

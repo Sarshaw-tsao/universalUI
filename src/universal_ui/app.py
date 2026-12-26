@@ -32,6 +32,13 @@ class App(tk.Tk):
         self.layout = None
         self.esc_count = 0
         self._connecting = False
+        # One serial operation at a time. Connect auto-reads the ESC;
+        # pressing Read/Flash during that scan used to run a second
+        # scan on the same port, the two interleaving frames and
+        # discarding each other's replies -> "no response" on every
+        # channel (bench 2026-12-26 log shows two scans interleaved).
+        # The official configurator serializes via a command queue.
+        self._op_lock = threading.Lock()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build()
 
@@ -104,11 +111,16 @@ class App(tk.Tk):
         threading.Thread(target=self._guard, args=(fn,), daemon=True).start()
 
     def _guard(self, fn):
+        if not self._op_lock.acquire(blocking=False):
+            self.log("busy: another operation is running, ignored")
+            return
         try:
             fn()
         except Exception as e:
             self.log(f"ERROR: {e}")
             self.after(0, lambda: messagebox.showerror("universalUI", str(e)))
+        finally:
+            self._op_lock.release()
 
     def _progress(self, done, total):
         self.after(0, lambda: self.progress.configure(

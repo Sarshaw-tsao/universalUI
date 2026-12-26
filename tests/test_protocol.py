@@ -130,7 +130,7 @@ class TestMspAndFourWay(unittest.TestCase):
             return b""
 
         t = FakeTransport(handler)
-        info = MspClient(t).handshake()
+        info = MspClient(t).handshake(passthrough_delay=0)
         self.assertEqual(info["esc_count"], 4)
         client = FourWayClient(t)
         data = client.init_flash(0)
@@ -227,7 +227,7 @@ class TestReconnectRecovery(unittest.TestCase):
                     return msp_reply(cmd, bytes([4]))
             return b""
 
-        info = MspClient(FakeTransport(handler)).handshake()
+        info = MspClient(FakeTransport(handler)).handshake(passthrough_delay=0)
         self.assertEqual(info["esc_count"], 4)
 
     def test_transport_close_idempotent_and_permission_hint(self):
@@ -295,3 +295,67 @@ class TestInitFlashScan(unittest.TestCase):
                        lambda: t.read(1, 0.1)):
                 with self.assertRaises(TransportClosed):
                     op()
+
+
+class TestInitFlashTiming(unittest.TestCase):
+    def test_late_reply_accepted_on_retry(self):
+        # Bench 2026-12-26: FC answer arrived after the attempt
+        # timeout; reset_input() before the retry discarded it, so
+        # every channel reported "no response" while the official
+        # configurator (no flush, cmd+address check) found the ESC.
+        esc = FakeEsc()
+        state = {"writes": 0}
+
+        class LateTransport(FakeTransport):
+            def write(self, data):
+                self.sent.append(bytes(data))
+                state["writes"] += 1
+                if state["writes"] == 2:
+                    # Reply to attempt 1 lands only now, after the
+                    # retry frame was sent; attempt 2's own reply
+                    # follows it in the same buffer.
+                    self.rx += esc.handle_4way(data)
+                    self.rx += esc.handle_4way(data)
+
+        t = LateTransport(lambda data: b"")
+        client = FourWayClient(t)
+        data = client.init_flash(0)
+        self.assertEqual(esc_mod.parse_device_info(data)["signature"], 0x1506)
+        self.assertEqual(state["writes"], 2)
+
+    def test_stale_address_reply_discarded(self):
+        esc = FakeEsc()
+
+        def handler(data):
+            # Stale reply for another address, then the real one.
+            return (fourway_reply(0x3A, 0x9999, b"stale!") +
+                    esc.handle_4way(data))
+
+        client = FourWayClient(FakeTransport(handler))
+        data = client.read(0x23, 64)
+        self.assertEqual(data[:4], struct.pack("<I", esc_mod.DEVINFO_MAGIC1))
+
+    def test_passthrough_delay_after_set_4way(self):
+        # Official configurator waits 2 s after MSP_SET_PASSTHROUGH
+        # before the first 4-way frame.
+        from unittest import mock
+        from universal_ui import msp as msp_mod
+
+        def handler(data):
+            cmd = data[4]
+            if cmd == 1:
+                return msp_reply(cmd, bytes([0, 1, 46]))
+            if cmd == 2:
+                return msp_reply(cmd, b"BTFL")
+            if cmd == 3:
+                return msp_reply(cmd, bytes([4, 5, 0]))
+            if cmd == 4:
+                return msp_reply(cmd, b"TEST" + bytes(8))
+            if cmd == 245:
+                return msp_reply(cmd, bytes([4]))
+            return b""
+
+        with mock.patch.object(msp_mod.time, "sleep") as sleep:
+            info = MspClient(FakeTransport(handler)).handshake()
+        self.assertEqual(info["esc_count"], 4)
+        sleep.assert_called_once_with(2.0)

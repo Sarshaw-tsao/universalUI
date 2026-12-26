@@ -107,7 +107,7 @@ class MspClient:
             "no other configurator/serial monitor holding the port; "
             "if it persists, power-cycle the FC and reconnect.")
 
-    def handshake(self) -> dict:
+    def handshake(self, passthrough_delay: float = 2.0) -> dict:
         """Identify the FC, then switch it into 4-way ESC passthrough.
 
         Returns dict with fc info and esc_count from MSP_SET_4WAY_IF.
@@ -129,6 +129,16 @@ class MspClient:
             pass
         reply = self.request(MSP_SET_4WAY_IF)
         info["esc_count"] = reply[0] if reply else 0
+        # Official configurator waits 2 s after MSP_SET_PASSTHROUGH
+        # before the first 4-way frame (SerialDevice.vue). The FC
+        # reconfigures its motor outputs as the one-wire ESC link in
+        # that window; an InitFlash sent immediately can be dropped
+        # or half-parsed, after which every channel reports
+        # "no response" (bench 2026-12-26). Connect first, then
+        # power-cycle the ESC and Read, so this delay does not eat
+        # the ESC bootloader window.
+        if passthrough_delay > 0:
+            time.sleep(passthrough_delay)
         self.log(f"FC {info.get('fc_variant')} {info.get('fc_version')} "
                  f"board={info.get('board')} ESC count={info['esc_count']}")
         return info

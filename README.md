@@ -95,5 +95,10 @@ py -m unittest discover -s tests -v
   ESC 1 = channel 0，本程式已改 1-based 顯示並在 Read 時掃描全部
   channel）、ESC 沒供電（需電池）、訊號線沒接到馬達輸出、或 ESC
   已離開 bootloader 視窗（例如 STM32C5 bootloader 開機 3 秒後自動
-  跳 app，須 ESC 斷電重上電後立即 Read）。InitFlash 等待已拉長到
-  10 秒並在重試間停頓，避免 PC 重試幀撞上 FC 還在進行的 BootInit。
+  跳 app，須先 Connect、再 ESC 斷電重上電後立即 Read）。
+- 全 channel `no response` 但官方 configurator 搜得到（2026-12-26
+  STM32C5 開發板實測）：已對齊官方序列——MSP 切換 passthrough 後
+  等 2 秒才送第一個 4-way 幀、InitFlash 每 channel 2 秒 timeout
+  ×2 次（間隔 250ms）、重試前不清 buffer（遲到的 FC 回覆在下一次
+  嘗試窗口被接受，stale address 回覆丟棄）、GUI 操作序列化
+  （Connect 自動 Read 進行中按 Read 不再並行掃描互搶回覆）。

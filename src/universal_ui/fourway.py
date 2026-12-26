@@ -69,23 +69,39 @@ class FourWayClient:
         self.t = transport
         self.log = log
 
-    def _read_response(self, want_cmd: int, timeout: float):
+    def _read_response(self, want_cmd: int, timeout: float,
+                       want_address: int = 0):
+        # timeout is a total deadline for the whole response, not a
+        # per-read timeout: a reply dribbled in chunks must not stretch
+        # the attempt (official configurator bounds each attempt the
+        # same way, 2 s for InitFlash).
         buf = bytearray()
+        deadline = time.monotonic() + timeout
         while True:
-            chunk = self.t.read(512, timeout)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"4-way cmd 0x{want_cmd:02X}: no response")
+            chunk = self.t.read(512, remaining)
             if not chunk:
                 raise TimeoutError(f"4-way cmd 0x{want_cmd:02X}: no response")
             buf += chunk
-            parsed = self._try_parse(buf, want_cmd)
+            parsed = self._try_parse(buf, want_cmd, want_address)
             if parsed is not None:
                 return parsed
             if len(buf) > 8192:
                 raise FourWayError(want_cmd, 0xFF)
 
     @staticmethod
-    def _try_parse(buf: bytearray, want_cmd: int):
+    def _try_parse(buf: bytearray, want_cmd: int, want_address: int = 0):
         for i in range(len(buf) - 4):
             if buf[i] != 0x2E or buf[i + 1] != want_cmd:
+                continue
+            # A reply echoes the address it answers. A late reply to a
+            # timed-out request for another address is stale; skipping
+            # it keeps request/reply pairing aligned (official
+            # configurator does the same check). InitFlash replies
+            # carry address 0, matching the request.
+            if ((buf[i + 2] << 8) | buf[i + 3]) != want_address:
                 continue
             raw_len = buf[i + 4]
             # param_len 0 is ambiguous: 256 data bytes on reads, or
@@ -114,10 +130,20 @@ class FourWayClient:
                 retry_delay: float = 0.0):
         last = None
         for attempt in range(retries + 1):
-            self.t.reset_input()
+            # Flush only before the first attempt. On a retry, a late
+            # reply to the previous attempt may already be sitting in
+            # the buffer; the official configurator accepts it in the
+            # next attempt's window (cmd+address check rejects stale
+            # ones). Flushing here discarded exactly that reply, so a
+            # slow FC answer was thrown away every round and the scan
+            # reported "no response" on every channel (bench
+            # 2026-12-26, STM32C5 bootloader via Betaflight FC, while
+            # the official configurator found it).
+            if attempt == 0:
+                self.t.reset_input()
             self.t.write(build_frame(cmd, address, params))
             try:
-                _addr, data, ack = self._read_response(cmd, timeout)
+                _addr, data, ack = self._read_response(cmd, timeout, address)
             except TimeoutError as e:
                 last = e
                 if retry_delay and attempt < retries:
@@ -161,13 +187,18 @@ class FourWayClient:
         Returns deviceInfo bytes (AM32: '4','7','1',pin,flash_code,
         0x06,0x06,protocol_version[,0x30]).
         """
-        # The FC itself retries BootInit towards the ESC before it
-        # answers ACK_D_GENERAL_ERROR; a short PC-side timeout makes
-        # our retry frame collide with that still-running attempt
-        # (observed: "no response" then ACK_D on the next try).
-        # Wait long enough for the FC to finish, pause between tries.
+        # Match the official configurator (four_way.ts initFlash /
+        # getInfo): 2 s per attempt, 2 attempts per channel on the
+        # connect/read path, 250 ms between attempts. The FC probes
+        # the ESC bootloader itself before answering, so the ack
+        # legitimately arrives ~1 s after the request; 2 s covers
+        # one probe cycle. The previous 10 s attempt stretched a
+        # 4-channel scan past 80 s, far beyond short bootloader
+        # windows (STM32C5 bootloader auto-jumps to the app after
+        # 3 s without a session), so even a healthy ESC was gone
+        # before the scan reached it / finished.
         return self.command(CMD_DEVICE_INIT_FLASH, params=bytes([esc]),
-                            timeout=10.0, retries=1, retry_delay=0.5)
+                            timeout=2.0, retries=1, retry_delay=0.25)
 
     def read(self, address: int, length: int) -> bytes:
         if not 1 <= length <= 256:
