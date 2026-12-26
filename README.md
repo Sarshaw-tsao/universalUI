@@ -27,7 +27,12 @@ SET_ADDRESS/READ/PROG、CRC16、FC 40ms ACK 窗口）。
   Read 後自動載入；Save settings 先列出變更確認，只寫有改的
   欄位（header/reserved/CAN block 原樣保留），寫後 readback
   verify（byte 2 bootloader revision 除外，STM32C5 bootloader
-  會覆寫）。Load defaults 只把預設值載入編輯器，不直接寫入
+  會覆寫）。Load defaults 只把預設值載入編輯器，不直接寫入。
+  有小數的欄位以真實值精確呈現，不截斷不補零：Timing advance
+  顯示實際度數（raw 27 = 15.9375°，不是官方 slider 的整數）、
+  Low voltage threshold 顯示 V/cell（3.05）、Ramp rate 16.1、
+  Minimum duty cycle / Absolute voltage cutoff / Active brake
+  power 0.5 步進；手打的值離開欄位時吸附到 ESC 能存的最近值
 - **Startup tune（Tune 分頁）**：RTTTL 文字編輯 128-byte 開機
   音樂（Bluejay 格式，與官方 configurator 同轉換），含 preset
   與 Clear（空 = 預設 beeps）；太長會報錯不靜默截斷

@@ -122,8 +122,12 @@ class Field:
     min_eeprom: int = 0
     min_fw: tuple = None          # (major, minor) inclusive
     max_fw: tuple = None
-    # display-only extra scaling (timing degrees, V per cell)
-    display_scale: float = 1
+    # Decimal places the real-world value needs. The editor shows
+    # exactly this resolution (e.g. ramp 16.0, threshold 3.05 V);
+    # trim_decimals drops trailing zeros for values like timing
+    # advance whose exact step is 0.9375 degrees (15, 15.9375, ...).
+    decimals: int = 0
+    trim_decimals: bool = False
     help: str = ""
 
     def to_display(self, raw):
@@ -140,9 +144,17 @@ class Field:
                 if raw == display:
                     return label
             return str(display)
-        value = display * self.display_scale
-        text = f"{value:.2f}".rstrip("0").rstrip(".") if value % 1 else f"{value:.0f}"
-        return f"{text} {self.unit}".strip()
+        return f"{self.format_value(display)} {self.unit}".strip()
+
+    def format_value(self, display, fixed=False):
+        """Exact decimal text for a display value, no rounding
+        beyond the field's own resolution. fixed=True keeps the
+        trailing zeros that show the resolution (16.0, 3.10);
+        otherwise they are trimmed (16, 3.1)."""
+        text = f"{display:.{self.decimals}f}"
+        if self.decimals and (self.trim_decimals or not fixed):
+            text = text.rstrip("0").rstrip(".")
+        return text
 
 
 def _bool(key, label, group, **kw):
@@ -187,12 +199,17 @@ def field_specs(layout_version=0, fw=(0, 0)):
               min_fw=(2, 16)),
     ]
     if v3:
-        # raw 10..42 -> slider 0..32 -> degrees = slider * 0.9375
+        # raw 10..42 -> degrees = (raw - 10) * 0.9375, i.e. the
+        # official 0..32 slider shown as real degrees (raw 26 = 15
+        # degrees, raw 27 = 15.9375), not as the slider integer.
         specs.append(_num("TIMING_ADVANCE", "Timing advance", "Motor",
-                          0, 32, offset=-10, unit="°", display_scale=0.9375))
+                          0, 30, step=0.9375, display_factor=0.9375,
+                          offset=-9.375, unit="°", decimals=4,
+                          trim_decimals=True))
     else:
         specs.append(_num("TIMING_ADVANCE", "Timing advance", "Motor",
-                          0, 22.5, step=7.5, display_factor=7.5, unit="°"))
+                          0, 22.5, step=7.5, display_factor=7.5,
+                          unit="°", decimals=1))
     specs += [
         _num("STARTUP_POWER", "Startup power", "Motor", 50, 150, unit="%"),
         _num("MOTOR_KV", "Motor KV", "Motor", 20, 10220, step=40,
@@ -211,10 +228,10 @@ def field_specs(layout_version=0, fw=(0, 0)):
         # Extended settings (eeprom v3+)
         _num("MAX_RAMP", "Ramp rate", "Extended settings", 0.1, 25,
              step=0.1, display_factor=0.1, unit="% duty cycle per ms",
-             min_eeprom=3),
+             decimals=1, min_eeprom=3),
         _num("MINIMUM_DUTY_CYCLE", "Minimum duty cycle",
              "Extended settings", 0, 25, step=0.5, display_factor=0.5,
-             unit="%", min_eeprom=3),
+             unit="%", decimals=1, min_eeprom=3),
         # Limits
         _sel("LOW_VOLTAGE_CUTOFF", "Low voltage cut off", "Limits", [
             (0, "Off"), (1, "Cell based"), (2, "Absolute")]),
@@ -222,12 +239,14 @@ def field_specs(layout_version=0, fw=(0, 0)):
              unit="°C (141 = disabled)"),
         _num("CURRENT_LIMIT", "Current limit", "Limits", 2, 202, step=2,
              display_factor=2, unit="A (202 = disabled)"),
+        # raw 0..100 -> 2.50..3.50 V per cell in 0.01 V steps,
+        # shown as volts (raw 55 = 3.05), not as 250..350.
         _num("LOW_VOLTAGE_THRESHOLD", "Low voltage cut off threshold",
-             "Limits", 250, 350, offset=250, display_scale=0.01,
-             unit="V per cell"),
+             "Limits", 2.5, 3.5, step=0.01, display_factor=0.01,
+             offset=2.5, unit="V per cell", decimals=2),
         _num("ABSOLUTE_VOLTAGE_CUTOFF", "Absolute voltage cutoff",
-             "Limits", 1, 100, display_factor=0.5, unit="V",
-             min_eeprom=3),
+             "Limits", 1, 100, step=0.5, display_factor=0.5,
+             unit="V", decimals=1, min_eeprom=3),
         # Current control (eeprom v3+)
         _num("CURRENT_P", "Current P", "Current control", 0, 510, step=2,
              display_factor=2, min_eeprom=3),
@@ -257,7 +276,7 @@ def field_specs(layout_version=0, fw=(0, 0)):
         _num("RUNNING_BRAKE_LEVEL", "Running brake level", "Brake", 1, 10),
         _num("ACTIVE_BRAKE_POWER", "Active brake power", "Brake", 0, 5,
              step=0.5, display_factor=0.5, unit="% duty cycle",
-             min_eeprom=3),
+             decimals=1, min_eeprom=3),
         # Servo settings
         _num("SERVO_LOW_THRESHOLD", "Low threshold", "Servo settings",
              750, 1260, step=2, display_factor=2, offset=750, unit="µs"),

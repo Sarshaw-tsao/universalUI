@@ -595,11 +595,41 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(kv.to_display(49), 1980)
         self.assertEqual(kv.to_raw(1980), 49)
         timing = specs["TIMING_ADVANCE"]
-        self.assertEqual(timing.to_display(26), 16)
-        self.assertEqual(timing.format_display(16), "15 °")
+        # Display value is real degrees: raw 26 = 15, raw 27 =
+        # 15.9375 (exact 0.9375 step, not rounded to 15.94).
+        self.assertEqual(timing.to_display(26), 15)
+        self.assertEqual(timing.format_display(15), "15 °")
+        self.assertEqual(timing.format_value(timing.to_display(27)),
+                         "15.9375")
+        self.assertEqual(timing.to_raw(15.9375), 27)
         servo = specs["SERVO_LOW_THRESHOLD"]
         self.assertEqual(servo.to_display(125), 1000)
         self.assertEqual(servo.to_raw(1000), 125)
+
+    def test_decimal_fields_faithful_display(self):
+        # Every field whose real value has decimals must display
+        # and round-trip at its exact resolution.
+        specs = {s.key: s for s in settings_mod.field_specs(4, (2, 22))}
+        cases = [
+            # key, raw, editor text (fixed), summary text
+            ("MAX_RAMP", 160, "16.0", "16 % duty cycle per ms"),
+            ("MAX_RAMP", 161, "16.1", "16.1 % duty cycle per ms"),
+            ("MINIMUM_DUTY_CYCLE", 1, "0.5", "0.5 %"),
+            ("LOW_VOLTAGE_THRESHOLD", 55, "3.05", "3.05 V per cell"),
+            ("LOW_VOLTAGE_THRESHOLD", 50, "3.00", "3 V per cell"),
+            ("ABSOLUTE_VOLTAGE_CUTOFF", 11, "5.5", "5.5 V"),
+            ("ACTIVE_BRAKE_POWER", 5, "2.5", "2.5 % duty cycle"),
+            ("TIMING_ADVANCE", 27, "15.9375", "15.9375 °"),
+        ]
+        for key, raw, editor, summary in cases:
+            spec = specs[key]
+            display = spec.to_display(raw)
+            self.assertEqual(spec.format_value(display, fixed=True),
+                             editor, key)
+            self.assertEqual(spec.format_display(display), summary, key)
+            self.assertEqual(spec.to_raw(display), raw, key)
+            self.assertAlmostEqual(
+                spec.step, spec.to_display(raw + 1) - display, msg=key)
 
     def test_encode_only_changed_preserves_can_and_header(self):
         original = sample_settings()

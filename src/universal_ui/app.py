@@ -31,7 +31,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("universalUI - AM32 Configurator (offline)")
-        self.geometry("980x720")
+        self.geometry("1080x760")
+        self.minsize(900, 620)
         self.client = None
         self.transport = None
         self.layout = None
@@ -63,13 +64,106 @@ class App(tk.Tk):
         # The official configurator serializes via a command queue.
         self._op_lock = threading.Lock()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._apply_style()
         self._build()
 
     # ---------- UI ----------
+    # Palette: deep navy header, blue accent, light grey cards.
+    # ttk "clam" is the theme that honours these colours on both
+    # Windows and Linux; the native Windows theme ignores most.
+    ACCENT = "#2563eb"
+    HEADER_BG = "#16233f"
+    CARD_BG = "#f3f5f9"
+
+    def _apply_style(self):
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        base = ("Segoe UI", 10)
+        style.configure(".", font=base, background=self.CARD_BG,
+                        foreground="#1f2937")
+        style.configure("TFrame", background=self.CARD_BG)
+        style.configure("TLabel", background=self.CARD_BG)
+        style.configure("Header.TFrame", background=self.HEADER_BG)
+        style.configure("Header.TLabel", background=self.HEADER_BG,
+                        foreground="#ffffff",
+                        font=("Segoe UI", 15, "bold"))
+        style.configure("HeaderSub.TLabel", background=self.HEADER_BG,
+                        foreground="#aebbd6", font=("Segoe UI", 9))
+        style.configure("Card.TFrame", background="#ffffff",
+                        relief="solid", borderwidth=1,
+                        bordercolor="#d7dde8")
+        style.configure("Card.TLabel", background="#ffffff")
+        style.configure("Field.TLabel", background="#ffffff",
+                        foreground="#4b5563", font=("Segoe UI", 9))
+        style.configure("Group.TLabelframe", background="#ffffff",
+                        bordercolor="#d7dde8")
+        style.configure("Group.TLabelframe.Label",
+                        background="#ffffff", foreground=self.ACCENT,
+                        font=("Segoe UI", 10, "bold"))
+        style.configure("TButton", padding=(10, 5),
+                        background="#e8edf5", bordercolor="#c3ccdd")
+        style.map("TButton",
+                  background=[("active", "#dbe5f7"),
+                              ("disabled", "#eef1f6")])
+        style.configure("Accent.TButton", background=self.ACCENT,
+                        foreground="#ffffff",
+                        font=("Segoe UI", 10, "bold"),
+                        bordercolor=self.ACCENT)
+        style.map("Accent.TButton",
+                  background=[("active", "#1d4fd0"),
+                              ("disabled", "#9db9ec")])
+        style.configure("Danger.TButton", background="#b00020",
+                        foreground="#ffffff",
+                        font=("Segoe UI", 10, "bold"),
+                        bordercolor="#b00020")
+        style.map("Danger.TButton",
+                  background=[("active", "#8f001b")])
+        style.configure("TNotebook", background=self.CARD_BG,
+                        borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(16, 7),
+                        font=("Segoe UI", 10, "bold"),
+                        background="#dde4ef")
+        style.map("TNotebook.Tab",
+                  background=[("selected", "#ffffff")],
+                  foreground=[("selected", self.ACCENT)])
+        style.configure("Horizontal.TProgressbar",
+                        background=self.ACCENT, troughcolor="#dde4ef",
+                        borderwidth=0, thickness=8)
+        style.configure("Status.TLabel", background="#e8edf5",
+                        foreground="#374151", font=("Segoe UI", 9),
+                        padding=(8, 4))
+        style.configure("MotorValue.TLabel", background="#ffffff",
+                        font=("Segoe UI", 13, "bold"),
+                        foreground=self.ACCENT)
+        style.configure("MotorTitle.TLabel", background="#ffffff",
+                        font=("Segoe UI", 10, "bold"))
+        style.configure("Telemetry.TLabel", background="#ffffff",
+                        font=("Consolas", 9), foreground="#4b5563")
+        style.configure("TCheckbutton", background="#ffffff")
+        style.configure("TRadiobutton", background="#ffffff")
+        style.configure("TCombobox", fieldbackground="#ffffff")
+        style.configure("TSpinbox", fieldbackground="#ffffff")
+        style.configure("Warning.TLabel", background="#fdecea",
+                        foreground="#b00020",
+                        font=("Segoe UI", 10, "bold"), padding=(8, 6))
+        self.configure(background=self.CARD_BG)
+
+    def _set_status(self, text):
+        self.after(0, lambda: self.status_var.set(text))
+
     def _build(self):
-        top = ttk.Frame(self, padding=8)
-        top.pack(fill="x")
-        ttk.Label(top, text="Port:").pack(side="left")
+        header = ttk.Frame(self, style="Header.TFrame", padding=(14, 10))
+        header.pack(fill="x")
+        ttk.Label(header, text="universalUI",
+                  style="Header.TLabel").pack(side="left")
+        ttk.Label(header, text="  AM32 Configurator (offline)",
+                  style="HeaderSub.TLabel").pack(side="left", pady=(6, 0))
+        top = ttk.Frame(self, style="Card.TFrame", padding=8)
+        top.pack(fill="x", padx=8, pady=(8, 0))
+        ttk.Label(top, text="Port:", style="Card.TLabel").pack(side="left")
         self.port_var = tk.StringVar()
         self.port_box = ttk.Combobox(top, textvariable=self.port_var, width=28)
         self.port_box.pack(side="left", padx=4)
@@ -79,13 +173,15 @@ class App(tk.Tk):
                         value="fc").pack(side="left", padx=(12, 2))
         ttk.Radiobutton(top, text="Direct 19200", variable=self.mode_var,
                         value="direct").pack(side="left")
-        self.connect_btn = ttk.Button(top, text="Connect", command=self.toggle_connect)
+        self.connect_btn = ttk.Button(top, text="Connect",
+                                      style="Accent.TButton",
+                                      command=self.toggle_connect)
         self.connect_btn.pack(side="left", padx=12)
         self.refresh_ports()
 
-        mid = ttk.Frame(self, padding=8)
-        mid.pack(fill="x")
-        ttk.Label(mid, text="ESC:").pack(side="left")
+        mid = ttk.Frame(self, style="Card.TFrame", padding=8)
+        mid.pack(fill="x", padx=8, pady=(6, 0))
+        ttk.Label(mid, text="ESC:", style="Card.TLabel").pack(side="left")
         # Display ESC 1..N like official configurators; the 4-way
         # channel param is 0-based (ESC 1 = channel 0).
         self.esc_var = tk.IntVar(value=1)
@@ -102,11 +198,18 @@ class App(tk.Tk):
         ttk.Button(mid, text="Load defaults",
                    command=self.load_defaults).pack(side="left", padx=4)
 
-        self.info = tk.Text(self, height=4, state="disabled")
-        self.info.pack(fill="x", padx=8)
+        self.info = tk.Text(self, height=4, state="disabled",
+                            font=("Consolas", 10), bg="#ffffff",
+                            fg="#1f2937", relief="solid", borderwidth=1,
+                            highlightthickness=0, padx=8, pady=6)
+        self.info.pack(fill="x", padx=8, pady=(6, 0))
         self.progress = ttk.Progressbar(self, mode="determinate")
         self.progress.pack(fill="x", padx=8, pady=4)
 
+        self.status_var = tk.StringVar(value="Not connected")
+        ttk.Label(self, textvariable=self.status_var,
+                  style="Status.TLabel").pack(fill="x", side="bottom",
+                                               padx=8, pady=(0, 8))
         # Same split as the official configurator: Base settings + Tune,
         # plus a Betaflight-style Motors tab for FC motor output test.
         notebook = ttk.Notebook(self)
@@ -124,7 +227,10 @@ class App(tk.Tk):
         self._build_settings_tab(settings_tab)
         self._build_tune_tab(tune_tab)
         self._build_motors_tab(self.motors_tab)
-        self.log_text = tk.Text(log_tab, height=14, state="disabled")
+        self.log_text = tk.Text(log_tab, height=14, state="disabled",
+                                font=("Consolas", 10), bg="#111827",
+                                fg="#d1d5db", insertbackground="#d1d5db",
+                                relief="flat", padx=8, pady=6)
         self.log_text.pack(fill="both", expand=True)
         self.after(100, self._pump_ui_queue)
 
@@ -146,13 +252,14 @@ class App(tk.Tk):
         self._ui_queue.put(("log", msg))
 
     def _build_settings_tab(self, parent):
-        canvas = tk.Canvas(parent, highlightthickness=0)
+        canvas = tk.Canvas(parent, highlightthickness=0, bg="#ffffff")
         scrollbar = ttk.Scrollbar(parent, orient="vertical",
                                   command=canvas.yview)
         canvas.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
-        self.settings_frame = ttk.Frame(canvas, padding=8)
+        self.settings_frame = ttk.Frame(canvas, padding=8,
+                                        style="Card.TFrame")
         window = canvas.create_window((0, 0), window=self.settings_frame,
                                       anchor="nw")
         self.settings_frame.bind(
@@ -181,7 +288,10 @@ class App(tk.Tk):
         preset.bind("<<ComboboxSelected>>", self._apply_tune_preset)
         ttk.Button(row, text="Clear tune",
                    command=lambda: self._set_tune_text("")).pack(side="left")
-        self.tune_text = tk.Text(frame, height=6)
+        self.tune_text = tk.Text(frame, height=6,
+                                 font=("Consolas", 11), bg="#ffffff",
+                                 relief="solid", borderwidth=1,
+                                 highlightthickness=0, padx=8, pady=6)
         self.tune_text.pack(fill="x")
         ttk.Label(frame, text="Example: Tune:d=4,o=5,b=120:c,e,g,c6  "
                               "(d=default duration, o=octave, b=bpm; "
@@ -192,12 +302,12 @@ class App(tk.Tk):
     def _build_motors_tab(self, parent):
         frame = ttk.Frame(parent, padding=8)
         frame.pack(fill="both", expand=True)
-        tk.Label(frame, fg="#b00020",
-                 text="WARNING: motor test spins real motors. Remove "
-                      "props before enabling. FC must be disarmed; "
-                      "battery power is required for motors to turn."
-                 ).pack(anchor="w")
-        row = ttk.Frame(frame)
+        ttk.Label(frame, style="Warning.TLabel",
+                  text="WARNING: motor test spins real motors. Remove "
+                       "props before enabling. FC must be disarmed; "
+                       "battery power is required for motors to turn."
+                  ).pack(fill="x")
+        row = ttk.Frame(frame, style="Card.TFrame", padding=6)
         row.pack(fill="x", pady=6)
         self.motor_mode_btn = ttk.Button(
             row, text="Switch FC to motor mode (MSP)",
@@ -209,11 +319,12 @@ class App(tk.Tk):
             state="disabled")
         self.passthrough_btn.pack(side="left", padx=6)
         self.motor_status = ttk.Label(
-            row, text="Connect in FC passthrough mode first, then "
+            row, style="Card.TLabel",
+            text="Connect in FC passthrough mode first, then "
                       "switch here for motor test.")
         self.motor_status.pack(side="left", padx=6)
 
-        safety_row = ttk.Frame(frame)
+        safety_row = ttk.Frame(frame, style="Card.TFrame", padding=6)
         safety_row.pack(fill="x", pady=4)
         self.motor_safety_var = tk.BooleanVar(value=False)
         self.motor_safety_btn = ttk.Checkbutton(
@@ -224,8 +335,10 @@ class App(tk.Tk):
             command=self._on_motor_safety, state="disabled")
         self.motor_safety_btn.pack(side="left")
         ttk.Button(safety_row, text="STOP all motors",
+                   style="Danger.TButton",
                    command=self._on_motor_stop).pack(side="left", padx=12)
-        self.motor_battery = ttk.Label(safety_row, text="")
+        self.motor_battery = ttk.Label(safety_row, text="",
+                                       style="Card.TLabel")
         self.motor_battery.pack(side="left", padx=6)
 
         # Sliders are (re)built when the FC reports its motor count.
@@ -244,20 +357,26 @@ class App(tk.Tk):
         self._motor_telemetry_labels = []
 
         def add_slider(column, title, on_change):
-            cell = ttk.Frame(self.motor_sliders_frame, padding=4)
-            cell.grid(row=0, column=column, sticky="n", padx=8)
-            ttk.Label(cell, text=title).pack()
+            cell = ttk.Frame(self.motor_sliders_frame, padding=8,
+                             style="Card.TFrame")
+            cell.grid(row=0, column=column, sticky="n", padx=6)
+            ttk.Label(cell, text=title,
+                      style="MotorTitle.TLabel").pack()
             var = tk.IntVar(value=motors_mod.MOTOR_MIN)
             scale = tk.Scale(cell, from_=motors_mod.MOTOR_MAX,
                              to=motors_mod.MOTOR_MIN, resolution=1,
-                             orient="vertical", length=240,
+                             orient="vertical", length=190,
                              variable=var, showvalue=False,
+                             troughcolor="#dde4ef",
+                             activebackground=self.ACCENT,
                              state="disabled",
                              command=lambda _v, f=on_change: f())
             scale.pack()
-            value = ttk.Label(cell, text=str(motors_mod.MOTOR_MIN))
+            value = ttk.Label(cell, text=str(motors_mod.MOTOR_MIN),
+                              style="MotorValue.TLabel")
             value.pack()
-            telemetry = ttk.Label(cell, text="", justify="center")
+            telemetry = ttk.Label(cell, text="", justify="center",
+                                  style="Telemetry.TLabel")
             telemetry.pack()
             return var, scale, value, telemetry
 
@@ -401,6 +520,7 @@ class App(tk.Tk):
                      + (" - ARMED, disarm to test" if session.armed
                         else " - disarmed"))
         self.after(0, _ui)
+        self._set_status("Motor mode (MSP) - ESC settings unavailable")
         self.log("FC switched to MSP motor mode; ESC Read/Save/Flash "
                  "are unavailable until switching back to passthrough")
 
@@ -431,6 +551,7 @@ class App(tk.Tk):
                 text="ESC passthrough mode. Power-cycle the ESC, "
                      "then Read.")
         self.after(0, _ui)
+        self._set_status("ESC passthrough - power-cycle ESC, then Read")
         self.log(f"back to ESC passthrough, ESC count {self.esc_count}; "
                  "power-cycle the ESC before Read if its bootloader "
                  "window has passed")
@@ -524,13 +645,16 @@ class App(tk.Tk):
         for spec in specs:
             if spec.group not in groups:
                 group = ttk.LabelFrame(self.settings_frame,
-                                       text=spec.group, padding=6)
+                                       text=spec.group, padding=8,
+                                       style="Group.TLabelframe")
                 group.pack(fill="x", pady=4)
+                for col in range(3):
+                    group.columnconfigure(col, weight=1, uniform="col")
                 groups[spec.group] = [group, 0]
             group, count = groups[spec.group]
             row, col = divmod(count, 3)
             groups[spec.group][1] = count + 1
-            cell = ttk.Frame(group, padding=2)
+            cell = ttk.Frame(group, padding=2, style="Card.TFrame")
             cell.grid(row=row, column=col, sticky="w", padx=6, pady=2)
             raw = values.get(spec.key, settings_mod.DEFAULT_RAW.get(spec.key, 0))
             display = spec.to_display(raw)
@@ -545,7 +669,8 @@ class App(tk.Tk):
                 current = next((label for r, label in spec.options
                                 if r == raw), labels[0] if labels else "")
                 var = tk.StringVar(value=current)
-                ttk.Label(cell, text=spec.label).pack(anchor="w")
+                ttk.Label(cell, text=spec.label,
+                          style="Field.TLabel").pack(anchor="w")
                 widget = ttk.Combobox(cell, textvariable=var, values=labels,
                                       state="readonly", width=34)
                 widget.pack(anchor="w")
@@ -553,17 +678,31 @@ class App(tk.Tk):
                             lambda _e: self._refresh_dependencies())
                 initial = current
             else:
+                # StringVar, not DoubleVar: the text is the exact
+                # decimal at the field's resolution (16.0, 3.05,
+                # 15.9375). A DoubleVar + fixed spinbox format
+                # either truncates decimals (5.5 shown as 6) or
+                # pads them (16.00).
                 clamped = min(max(display, spec.minimum), spec.maximum)
-                var = tk.DoubleVar(value=clamped)
-                ttk.Label(cell, text=spec.label).pack(anchor="w")
+                initial = spec.format_value(clamped, fixed=True)
+                var = tk.StringVar(value=initial)
+                ttk.Label(cell, text=spec.label,
+                          style="Field.TLabel").pack(anchor="w")
                 widget = ttk.Spinbox(
                     cell, textvariable=var, from_=spec.minimum,
                     to=spec.maximum, increment=spec.step, width=14,
-                    format="%.2f" if spec.step < 1 else "%.0f")
+                    format=f"%.{spec.decimals}f")
                 widget.pack(side="left")
+                widget.bind("<FocusOut>",
+                            lambda _e, sp=spec, v=var:
+                            self._snap_numeric(sp, v))
+                widget.bind("<Return>",
+                            lambda _e, sp=spec, v=var:
+                            self._snap_numeric(sp, v))
                 if spec.unit:
-                    ttk.Label(cell, text=spec.unit).pack(side="left", padx=2)
-                initial = clamped
+                    ttk.Label(cell, text=spec.unit,
+                              style="Field.TLabel").pack(side="left",
+                                                          padx=2)
             self._field_vars[spec.key] = (spec, var, initial)
             self._field_widgets[spec.key] = widget
         tune = settings_mod.melody_to_rtttl(
@@ -571,6 +710,19 @@ class App(tk.Tk):
         self._set_tune_text(tune)
         self._tune_initial = tune
         self._refresh_dependencies()
+
+    def _snap_numeric(self, spec, var):
+        """Reformat a numeric field to the nearest value the ESC
+        can actually hold, at exact decimal resolution. Invalid
+        text is left alone so Save reports it instead of silently
+        reverting the user's edit."""
+        try:
+            display = float(var.get())
+        except (TypeError, ValueError):
+            return
+        clamped = min(max(display, spec.minimum), spec.maximum)
+        snapped = spec.to_display(spec.to_raw(clamped))
+        var.set(spec.format_value(snapped, fixed=True))
 
     def _refresh_dependencies(self):
         def raw_of(key):
@@ -619,7 +771,11 @@ class App(tk.Tk):
                     return raw
             raise settings_mod.SettingsError(
                 f"{spec.label}: unknown option {var.get()!r}")
-        display = float(var.get())
+        try:
+            display = float(var.get())
+        except (TypeError, ValueError):
+            raise settings_mod.SettingsError(
+                f"{spec.label}: {var.get()!r} is not a number") from None
         if not spec.minimum - 1e-9 <= display <= spec.maximum + 1e-9:
             raise settings_mod.SettingsError(
                 f"{spec.label}: {display} outside "
@@ -667,8 +823,9 @@ class App(tk.Tk):
                 var.set(next((label for r, label in spec.options
                               if r == raw), var.get()))
             else:
-                var.set(min(max(spec.to_display(raw), spec.minimum),
-                            spec.maximum))
+                var.set(spec.format_value(
+                    min(max(spec.to_display(raw), spec.minimum),
+                        spec.maximum), fixed=True))
         self._refresh_dependencies()
         self.log("defaults loaded into editor (not written until "
                  "Save settings)")
@@ -756,6 +913,7 @@ class App(tk.Tk):
         self.motor_status.configure(
             text="Connect in FC passthrough mode first, then "
                  "switch here for motor test.")
+        self.status_var.set("Not connected")
 
     def toggle_connect(self):
         if self._connecting:
@@ -810,6 +968,8 @@ class App(tk.Tk):
         self.client = client
         self.after(0, lambda: self.connect_btn.configure(
             text="Disconnect", state="normal"))
+        self._set_status(f"Connected {port} "
+                         f"({'FC passthrough' if mode == 'fc' else 'Direct 19200'})")
         self.read_esc()
 
     def _esc_index(self):
@@ -868,6 +1028,8 @@ class App(tk.Tk):
             f"eeprom 0x{self.layout['eeprom_start']:X} shift {self.layout['address_shift']}",
         ]
         self.set_info("\n".join(lines))
+        self._set_status(f"ESC {esc_idx + 1} read - {name or 'AM32'} "
+                         f"firmware v{fw}")
         self.log(f"settings read ({len(buffer)} bytes), firmware v{fw}, "
                  f"EEPROM layout v{values.get('LAYOUT_REVISION', 0)}")
 
