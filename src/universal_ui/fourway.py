@@ -206,24 +206,32 @@ class FourWayClient:
     def device_reset(self, esc: int):
         self.command(CMD_DEVICE_RESET, params=bytes([esc]))
 
-    def init_flash(self, esc: int) -> bytes:
+    def init_flash(self, esc: int, timeout: float = 6.0,
+                   retries: int = 0) -> bytes:
         """Select ESC channel and enter its bootloader.
 
         Returns deviceInfo bytes (AM32: '4','7','1',pin,flash_code,
         0x06,0x06,protocol_version[,0x30]).
+
+        Single attempt with a timeout longer than the FC's whole
+        Connect() probe cycle (Betaflight retries the BootInit
+        signature 3x before answering ACK_D). Bench 2026-12-26:
+        with the official configurator's 2 s attempt timeout, a
+        retry frame was queued in the FC while it was still
+        probing for the previous request; repeated scan/wait
+        probes built an unbounded backlog, so the signature
+        bursts on the ESC wire lagged seconds behind the PC
+        requests and missed the STM32C5 bootloader's 3 s
+        power-up window even when the board was power-cycled
+        during the wait -- every channel ACK_D, while the
+        official configurator (fresh connect, one probe right
+        after power-cycle, no backlog) found it. Waiting for
+        the FC to finish each probe before sending the next
+        keeps bursts at a known cadence with no queue.
         """
-        # Match the official configurator (four_way.ts initFlash /
-        # getInfo): 2 s per attempt, 2 attempts per channel on the
-        # connect/read path, 250 ms between attempts. The FC probes
-        # the ESC bootloader itself before answering, so the ack
-        # legitimately arrives ~1 s after the request; 2 s covers
-        # one probe cycle. The previous 10 s attempt stretched a
-        # 4-channel scan past 80 s, far beyond short bootloader
-        # windows (STM32C5 bootloader auto-jumps to the app after
-        # 3 s without a session), so even a healthy ESC was gone
-        # before the scan reached it / finished.
         return self.command(CMD_DEVICE_INIT_FLASH, params=bytes([esc]),
-                            timeout=2.0, retries=1, retry_delay=0.25)
+                            timeout=timeout, retries=retries,
+                            retry_delay=0.25)
 
     def read(self, address: int, length: int) -> bytes:
         if not 1 <= length <= 256:

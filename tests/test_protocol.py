@@ -261,7 +261,8 @@ class TestInitFlashScan(unittest.TestCase):
         esc = FakeEsc()
         t = FakeTransport(lambda data: esc.handle_4way(data))
         client = FourWayClient(t)
-        idx, data = esc_mod.init_flash_scan(client, preferred=1, count=4)
+        idx, data = esc_mod.init_flash_scan(client, preferred=1, count=4,
+                                            wait_seconds=0)
         self.assertEqual(idx, 0)
         self.assertEqual(esc_mod.parse_device_info(data)["signature"], 0x1506)
 
@@ -336,6 +337,29 @@ class TestInitFlashScan(unittest.TestCase):
                     op()
 
 
+    def test_wait_probes_preferred_before_other_channels(self):
+        # Bench 2026-12-26: scanning all channels with 2 s retries
+        # queued probe frames in the FC; signature bursts lagged
+        # seconds behind and missed the STM32C5 3 s bootloader
+        # window even power-cycling during the wait. Wait must
+        # probe only the preferred channel, single attempt each,
+        # and scan other channels only after the wait.
+        probed = []
+
+        class CountingEsc:
+            def init_flash(self, idx):
+                probed.append(idx)
+                if len(probed) < 4:
+                    raise Exception("ACK_D_GENERAL_ERROR (0x0F)")
+                return bytes([0x34, 0x37, 0x31, 0x0F, 0x15, 0x06,
+                              0x06, 0x03, 0x30])
+
+        idx, _ = esc_mod.init_flash_scan(
+            CountingEsc(), preferred=0, count=4, wait_seconds=5)
+        self.assertEqual(idx, 0)
+        self.assertEqual(probed, [0, 0, 0, 0])
+
+
 class TestInitFlashTiming(unittest.TestCase):
     def test_late_reply_accepted_on_retry(self):
         # Bench 2026-12-26: FC answer arrived after the attempt
@@ -358,7 +382,7 @@ class TestInitFlashTiming(unittest.TestCase):
 
         t = LateTransport(lambda data: b"")
         client = FourWayClient(t)
-        data = client.init_flash(0)
+        data = client.init_flash(0, timeout=0.05, retries=1)
         self.assertEqual(esc_mod.parse_device_info(data)["signature"], 0x1506)
         self.assertEqual(state["writes"], 2)
 
