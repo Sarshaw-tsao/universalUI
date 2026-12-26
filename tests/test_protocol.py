@@ -198,3 +198,53 @@ class TestHex(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReconnectRecovery(unittest.TestCase):
+    def test_msp_recovers_after_4way_exit(self):
+        # FC stuck in 4-way passthrough: ignores MSP until INTERFACE_EXIT.
+        state = {"in_4way": True}
+
+        def handler(data):
+            if data[:2] == bytes([0x2F, 0x34]):  # INTERFACE_EXIT
+                state["in_4way"] = False
+                return b""
+            if state["in_4way"]:
+                return b""
+            if data.startswith(b"$M<"):
+                cmd = data[4]
+                if cmd == 1:
+                    return msp_reply(cmd, bytes([0, 1, 46]))
+                if cmd == 2:
+                    return msp_reply(cmd, b"BTFL")
+                if cmd == 3:
+                    return msp_reply(cmd, bytes([4, 5, 0]))
+                if cmd == 4:
+                    return msp_reply(cmd, b"TEST" + bytes(8))
+                if cmd == 245:
+                    return msp_reply(cmd, bytes([4]))
+            return b""
+
+        info = MspClient(FakeTransport(handler)).handshake()
+        self.assertEqual(info["esc_count"], 4)
+
+    def test_transport_close_idempotent_and_permission_hint(self):
+        import types
+        from unittest import mock
+        from universal_ui.transport import SerialTransport
+
+        fake_ser = mock.Mock()
+        fake_serial = types.SimpleNamespace(
+            Serial=mock.Mock(return_value=fake_ser))
+        with mock.patch.dict(sys.modules, {"serial": fake_serial}):
+            t = SerialTransport("COM17", 115200)
+            t.close()
+            t.close()  # second close must not raise / re-close
+        fake_ser.close.assert_called_once()
+
+        fake_serial.Serial = mock.Mock(
+            side_effect=PermissionError(13, "Access is denied"))
+        with mock.patch.dict(sys.modules, {"serial": fake_serial}):
+            with self.assertRaises(RuntimeError) as ctx:
+                SerialTransport("COM17", 115200)
+        self.assertIn("COM17", str(ctx.exception))

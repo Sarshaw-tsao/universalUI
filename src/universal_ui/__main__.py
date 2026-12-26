@@ -21,7 +21,11 @@ from .transport import SerialTransport, list_ports
 def connect(port, mode):
     if mode == "fc":
         transport = SerialTransport(port, 115200)
-        info = MspClient(transport, print).handshake()
+        try:
+            info = MspClient(transport, print).handshake()
+        except Exception:
+            transport.close()
+            raise
         print(info)
         return FourWayClient(transport, print)
     transport = SerialTransport(port, 19200)
@@ -84,6 +88,7 @@ def main(argv=None):
             client.exit()
         except Exception:
             pass
+        client.t.close()
     return 0
 
 

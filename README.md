@@ -78,3 +78,15 @@ py -m unittest discover -s tests -v
 ```
 
 協定細節見 `docs/PROTOCOL.md`。
+
+## 連線疑難排解
+
+- `MSP cmd 1: no reply (timeout)` 後接 `could not open port ... PermissionError`：
+  舊版在握手失敗時沒有關閉 COM port，程式自己佔住 port，之後每次
+  Connect 都被自己擋下。已修正：open/handshake 失敗一律關閉 port
+  並重置按鈕，可直接重新 Connect，不必重開程式。
+- MSP 首次無回覆時會自動重試，並在重試間送 4-way `INTERFACE_EXIT`，
+  把先前 configurator session 留在 passthrough 的 FC 拉回 MSP 模式。
+- 若仍 timeout：確認 COM port 是 FC（不是 ST-LINK VCP 等其他裝置）、
+  FC 有供電、Betaflight/AM32 configurator 與 serial monitor 已關閉；
+  仍不行就 FC 斷電重連再 Connect。

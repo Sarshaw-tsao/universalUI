@@ -11,6 +11,10 @@ MSP_BOARD_INFO = 4
 MSP_BUILD_INFO = 5
 MSP_SET_4WAY_IF = 245
 
+import time
+
+from .crc import crc16_xmodem
+
 
 class MspError(Exception):
     pass
@@ -33,9 +37,13 @@ class MspClient:
         self.t.reset_input()
         self.t.write(build_frame(cmd, payload))
         buf = bytearray()
+        deadline = time.monotonic() + timeout
         # Read until a complete, checksum-valid reply for cmd arrives.
         while True:
-            chunk = self.t.read(64, timeout)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MspError(f"MSP cmd {cmd}: no reply (timeout)")
+            chunk = self.t.read(64, remaining)
             if not chunk:
                 raise MspError(f"MSP cmd {cmd}: no reply (timeout)")
             buf += chunk
@@ -66,6 +74,39 @@ class MspClient:
                     return bytes(buf[i + 5:end])
         return None
 
+    def _api_version_with_recovery(self) -> bytes:
+        """First MSP request, with retries.
+
+        A timeout here usually means one of: the FC had not settled after
+        the port opened, or a previous configurator session left the FC in
+        BLHeli 4-way passthrough (MSP frames are then ignored). Retry, and
+        between attempts send a 4-way INTERFACE_EXIT frame so a FC stuck in
+        passthrough returns to MSP; a FC already in MSP mode ignores the
+        non-MSP bytes.
+        """
+        last = None
+        for attempt in range(3):
+            try:
+                return self.request(MSP_API_VERSION, timeout=1.0)
+            except MspError as e:
+                last = e
+                if attempt == 2:
+                    break
+                self.log(f"MSP no reply (attempt {attempt + 1}/3); "
+                         "sending 4-way exit and retrying...")
+                frame = bytes([0x2F, 0x34, 0, 0, 0])  # INTERFACE_EXIT
+                crc = crc16_xmodem(frame)
+                try:
+                    self.t.reset_input()
+                    self.t.write(frame + bytes([crc >> 8, crc & 0xFF]))
+                except Exception:
+                    pass
+                time.sleep(0.5)
+        raise MspError(
+            f"{last}. Check: correct COM port for the FC, FC powered, "
+            "no other configurator/serial monitor holding the port; "
+            "if it persists, power-cycle the FC and reconnect.")
+
     def handshake(self) -> dict:
         """Identify the FC, then switch it into 4-way ESC passthrough.
 
@@ -73,7 +114,7 @@ class MspClient:
         After this call the serial link speaks 4-way frames, not MSP.
         """
         info = {}
-        api = self.request(MSP_API_VERSION)
+        api = self._api_version_with_recovery()
         if len(api) >= 3:
             info["msp_api"] = f"{api[1]}.{api[2]}"
         variant = self.request(MSP_FC_VARIANT)

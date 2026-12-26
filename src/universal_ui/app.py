@@ -31,6 +31,8 @@ class App(tk.Tk):
         self.transport = None
         self.layout = None
         self.esc_count = 0
+        self._connecting = False
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build()
 
     # ---------- UI ----------
@@ -111,16 +113,27 @@ class App(tk.Tk):
             maximum=total, value=done))
 
     # ---------- connection ----------
-    def toggle_connect(self):
+    def _on_close(self):
+        self._disconnect()
+        self.destroy()
+
+    def _disconnect(self):
         if self.client is not None:
             try:
                 self.client.exit()
             except Exception:
                 pass
-            if self.transport:
-                self.transport.close()
-            self.client = self.transport = None
-            self.connect_btn.configure(text="Connect")
+        if self.transport is not None:
+            self.transport.close()
+        self.client = self.transport = None
+        self.layout = None
+        self.connect_btn.configure(text="Connect", state="normal")
+
+    def toggle_connect(self):
+        if self._connecting:
+            return
+        if self.client is not None or self.transport is not None:
+            self._disconnect()
             self.log("disconnected")
             return
         port = self.port_var.get().strip()
@@ -132,17 +145,37 @@ class App(tk.Tk):
     def _connect(self, port):
         mode = self.mode_var.get()
         baud = BAUD_FC if mode == "fc" else BAUD_DIRECT
-        self.transport = SerialTransport(port, baud)
-        if mode == "fc":
-            info = MspClient(self.transport, self.log).handshake()
-            self.esc_count = info["esc_count"] or 4
-            self.client = FourWayClient(self.transport, self.log)
-            self.log(f"4-way ready, ESC count {self.esc_count}")
-        else:
-            self.esc_count = 1
-            self.client = DirectClient(self.transport, self.log)
-            self.log("direct mode ready (19200)")
-        self.after(0, lambda: self.connect_btn.configure(text="Disconnect"))
+        self._connecting = True
+        self.after(0, lambda: self.connect_btn.configure(
+            text="Connecting...", state="disabled"))
+        transport = None
+        try:
+            transport = SerialTransport(port, baud)
+            if mode == "fc":
+                info = MspClient(transport, self.log).handshake()
+                self.esc_count = info["esc_count"] or 4
+                client = FourWayClient(transport, self.log)
+                self.log(f"4-way ready, ESC count {self.esc_count}")
+            else:
+                self.esc_count = 1
+                client = DirectClient(transport, self.log)
+                self.log("direct mode ready (19200)")
+        except Exception:
+            # Critical: release the COM port on any open/handshake failure.
+            # Leaving it open makes every later Connect fail with
+            # PermissionError from this same process.
+            if transport is not None:
+                transport.close()
+            self.client = self.transport = None
+            self.after(0, lambda: self.connect_btn.configure(
+                text="Connect", state="normal"))
+            raise
+        finally:
+            self._connecting = False
+        self.transport = transport
+        self.client = client
+        self.after(0, lambda: self.connect_btn.configure(
+            text="Disconnect", state="normal"))
         self.read_esc()
 
     def _require_client(self):
