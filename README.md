@@ -5,7 +5,7 @@
 bootloader 實測研究（19200 passthrough、BootInit、deviceInfo、
 SET_ADDRESS/READ/PROG、CRC16、FC 40ms ACK 窗口）。
 
-介面採 GTA VI / Vice City 設定選單風格：日落漸層 header
+介面採日落霓虹風格：日落漸層 header
 （棕櫚剪影、太陽）、深紫面板、霓虹粉/青/橙點綴、大寫斜體
 選單分頁（SETTINGS / TUNE / MOTORS / LOG）。純樣式，原創繪製，
 無遊戲素材；功能與操作不變。

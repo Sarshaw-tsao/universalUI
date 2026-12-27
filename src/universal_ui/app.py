@@ -71,7 +71,7 @@ class App(tk.Tk):
         self._build()
 
     # ---------- UI ----------
-    # GTA VI / Vice City settings-menu inspired theme: sunset
+    # Sunset-neon settings-menu theme: sunset
     # gradient header with palm silhouettes, deep-purple panels,
     # neon pink / cyan / orange accents, bold-italic uppercase
     # menu tabs. Original artwork drawn on a canvas; no game assets.
@@ -86,7 +86,7 @@ class App(tk.Tk):
     MUTED = "#b8a8d9"
     ACCENT = "#ff2e88"      # neon pink (primary)
     ACCENT_HOT = "#ff5aa5"
-    CYAN = "#2ee6d6"        # Vice City teal
+    CYAN = "#2ee6d6"        # neon teal
     ORANGE = "#ff9a3d"      # sunset orange
     CARD_BG = BG
     HEADER_BG = "#2a1454"
