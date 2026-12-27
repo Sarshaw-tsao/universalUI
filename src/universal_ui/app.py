@@ -16,6 +16,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from . import boards as boards_mod
 from . import esc as esc_mod
 from . import motors as motors_mod
 from . import settings as settings_mod
@@ -398,11 +399,14 @@ class App(tk.Tk):
         self._board_photo = None
         self._draw_board_placeholder()
         self.board_model_var = tk.StringVar(value="Model: -")
+        self.board_hw_var = tk.StringVar(value="Hardware: -")
         self.board_version_var = tk.StringVar(value="Firmware: -")
         ttk.Label(card, textvariable=self.board_model_var,
                   style="MotorTitle.TLabel").pack(anchor="w", pady=(6, 0))
+        ttk.Label(card, textvariable=self.board_hw_var,
+                  style="Card.TLabel", wraplength=238).pack(anchor="w")
         ttk.Label(card, textvariable=self.board_version_var,
-                  style="Card.TLabel", wraplength=260).pack(anchor="w")
+                  style="Card.TLabel", wraplength=238).pack(anchor="w")
 
     def _draw_board_placeholder(self):
         c = self.board_canvas
@@ -451,10 +455,29 @@ class App(tk.Tk):
         c.create_image(134, 95, image=photo)
         self.log(f"board photo set: {path}")
 
-    def _set_board_info(self, model, version):
+    def _show_board_photo(self, board_key):
+        """Show the detected board's embedded photo (main thread)."""
+        data = boards_mod.board_photo_png_base64(board_key)
+        if not data:
+            self._draw_board_placeholder()
+            return
+        try:
+            photo = tk.PhotoImage(data=data)
+        except Exception:
+            self._draw_board_placeholder()
+            return
+        self._board_photo = photo
+        c = self.board_canvas
+        c.delete("all")
+        c.create_image(134, 95, image=photo)
+
+    def _set_board_info(self, model, version, hardware="-",
+                        board_key=None):
         def _set():
             self.board_model_var.set(f"Model: {model}")
+            self.board_hw_var.set(f"Hardware: {hardware}")
             self.board_version_var.set(version)
+            self._show_board_photo(board_key)
         self.after(0, _set)
 
 
@@ -1256,11 +1279,19 @@ class App(tk.Tk):
             f"eeprom 0x{self.layout['eeprom_start']:X} shift {self.layout['address_shift']}",
         ]
         self.set_info("\n".join(lines))
+        board_key = boards_mod.detect_board(name, info["pin_code"])
+        board = boards_mod.BOARDS.get(board_key, {})
+        if board_key:
+            self.log(f"board detected: {board['model']} "
+                     f"({board['hardware']})")
         self._set_board_info(
-            name or f"signature 0x{info['signature']:04X}",
+            board.get("model") or name
+            or f"signature 0x{info['signature']:04X}",
             f"Firmware v{fw}  ·  bootloader rev "
             f"{values.get('BOOT_LOADER_REVISION', 0)}  ·  "
-            f"EEPROM layout v{values.get('LAYOUT_REVISION', 0)}")
+            f"EEPROM layout v{values.get('LAYOUT_REVISION', 0)}",
+            hardware=board.get("hardware", "-"),
+            board_key=board_key)
         self._set_status(f"ESC {esc_idx + 1} read - {name or 'AM32'} "
                          f"firmware v{fw}")
         self.log(f"settings read ({len(buffer)} bytes), firmware v{fw}, "
