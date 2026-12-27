@@ -34,8 +34,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP_NAME} - ESC Configurator (offline)")
-        self.geometry("1080x760")
-        self.minsize(900, 620)
+        self.geometry("1280x800")
+        self.minsize(1100, 640)
         self.client = None
         self.transport = None
         self.layout = None
@@ -303,7 +303,15 @@ class App(tk.Tk):
         self._header_canvas.pack(fill="x")
         self._header_canvas.bind("<Configure>", self._draw_header)
         self.after(0, self._draw_header)
-        top = ttk.Frame(self, style="Card.TFrame", padding=8)
+        body = ttk.Frame(self)
+        body.pack(fill="both", expand=True)
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="both", expand=True)
+        right = ttk.Frame(body, width=300)
+        right.pack(side="right", fill="y", padx=(0, 8), pady=(8, 8))
+        right.pack_propagate(False)
+        self._build_board_panel(right)
+        top = ttk.Frame(left, style="Card.TFrame", padding=8)
         top.pack(fill="x", padx=8, pady=(8, 0))
         ttk.Label(top, text="Port:", style="Card.TLabel").pack(side="left")
         self.port_var = tk.StringVar()
@@ -321,7 +329,7 @@ class App(tk.Tk):
         self.connect_btn.pack(side="left", padx=12)
         self.refresh_ports()
 
-        mid = ttk.Frame(self, style="Card.TFrame", padding=8)
+        mid = ttk.Frame(left, style="Card.TFrame", padding=8)
         mid.pack(fill="x", padx=8, pady=(6, 0))
         ttk.Label(mid, text="ESC:", style="Card.TLabel").pack(side="left")
         # Display ESC 1..N like official configurators; the 4-way
@@ -340,42 +348,115 @@ class App(tk.Tk):
         ttk.Button(mid, text="Load defaults",
                    command=self.load_defaults).pack(side="left", padx=4)
 
-        self.info = tk.Text(self, height=4, state="disabled",
+        self.info = tk.Text(left, height=4, state="disabled",
                             font=("Consolas", 10), bg=self.PANEL,
                             fg=self.TEXT,
                             insertbackground=self.CYAN, relief="solid", borderwidth=1,
                             highlightthickness=0, padx=8, pady=6)
         self.info.pack(fill="x", padx=8, pady=(6, 0))
-        self.progress = ttk.Progressbar(self, mode="determinate")
+        self.progress = ttk.Progressbar(left, mode="determinate")
         self.progress.pack(fill="x", padx=8, pady=4)
 
         self.status_var = tk.StringVar(value="Not connected")
-        ttk.Label(self, textvariable=self.status_var,
+        ttk.Label(left, textvariable=self.status_var,
                   style="Status.TLabel").pack(fill="x", side="bottom",
                                                padx=8, pady=(0, 8))
         # Same split as the official configurator: Base settings + Tune,
         # plus a Betaflight-style Motors tab for FC motor output test.
-        notebook = ttk.Notebook(self)
+        notebook = ttk.Notebook(left)
         notebook.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         settings_tab = ttk.Frame(notebook)
         tune_tab = ttk.Frame(notebook)
         self.motors_tab = ttk.Frame(notebook)
-        log_tab = ttk.Frame(notebook)
         notebook.add(settings_tab, text="SETTINGS")
         notebook.add(tune_tab, text="TUNE")
         notebook.add(self.motors_tab, text="MOTORS")
-        notebook.add(log_tab, text="LOG")
         self.notebook = notebook
         notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._build_settings_tab(settings_tab)
         self._build_tune_tab(tune_tab)
         self._build_motors_tab(self.motors_tab)
-        self.log_text = tk.Text(log_tab, height=14, state="disabled",
+        ttk.Label(right, text="LOG", style="Group.TLabelframe.Label").pack(anchor="w", pady=(8, 2))
+        self.log_text = tk.Text(right, height=14, state="disabled", wrap="word",
                                 font=("Consolas", 10), bg="#0d0820",
                                 fg="#a5f3fc", insertbackground=self.CYAN,
                                 relief="flat", padx=8, pady=6)
         self.log_text.pack(fill="both", expand=True)
         self.after(100, self._pump_ui_queue)
+
+    # Right column: board photo + model/version (always visible),
+    # Log below it (always on top, no tab).
+    def _build_board_panel(self, parent):
+        card = ttk.Frame(parent, style="Card.TFrame", padding=8)
+        card.pack(fill="x")
+        self.board_canvas = tk.Canvas(card, width=268, height=190,
+                                      bg="#0d0820", highlightthickness=1,
+                                      highlightbackground=self.BORDER,
+                                      cursor="hand2")
+        self.board_canvas.pack(fill="x")
+        self.board_canvas.bind("<Button-1>", self._choose_board_photo)
+        self._board_photo = None
+        self._draw_board_placeholder()
+        self.board_model_var = tk.StringVar(value="Model: -")
+        self.board_version_var = tk.StringVar(value="Firmware: -")
+        ttk.Label(card, textvariable=self.board_model_var,
+                  style="MotorTitle.TLabel").pack(anchor="w", pady=(6, 0))
+        ttk.Label(card, textvariable=self.board_version_var,
+                  style="Card.TLabel", wraplength=260).pack(anchor="w")
+
+    def _draw_board_placeholder(self):
+        c = self.board_canvas
+        c.delete("all")
+        # Stylised PCB placeholder until a real board photo is set
+        # (click the panel; PNG/GIF, JPG if Pillow is installed).
+        c.create_rectangle(24, 24, 244, 150, fill="#14532d",
+                           outline="#2ee6d6", width=2)
+        for x in range(40, 240, 28):
+            c.create_line(x, 24, x, 150, fill="#1b6b3a")
+        for y in range(42, 150, 24):
+            c.create_line(24, y, 244, y, fill="#1b6b3a")
+        c.create_rectangle(104, 58, 164, 118, fill="#111827",
+                           outline="#9ca3af")
+        c.create_text(134, 88, text="ESC", fill="#f5eefc",
+                      font=("Segoe UI", 13, "bold italic"))
+        for x in (44, 70, 198, 224):
+            c.create_oval(x - 7, 36, x + 7, 50, fill="#d4af37", width=0)
+            c.create_oval(x - 7, 124, x + 7, 138, fill="#d4af37", width=0)
+        c.create_text(134, 170, text="Click to set board photo",
+                      fill=self.MUTED, font=("Segoe UI", 9, "italic"))
+
+    def _choose_board_photo(self, _event=None):
+        path = filedialog.askopenfilename(
+            title="Select board photo",
+            filetypes=[("Images", "*.png *.gif *.jpg *.jpeg"),
+                       ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            try:
+                from PIL import Image, ImageTk
+                img = Image.open(path)
+                img.thumbnail((268, 190))
+                photo = ImageTk.PhotoImage(img)
+            except ImportError:
+                photo = tk.PhotoImage(file=path)
+                while photo.width() > 268 or photo.height() > 190:
+                    photo = photo.subsample(2, 2)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Cannot load photo: {e}")
+            return
+        self._board_photo = photo
+        c = self.board_canvas
+        c.delete("all")
+        c.create_image(134, 95, image=photo)
+        self.log(f"board photo set: {path}")
+
+    def _set_board_info(self, model, version):
+        def _set():
+            self.board_model_var.set(f"Model: {model}")
+            self.board_version_var.set(version)
+        self.after(0, _set)
+
 
     def _pump_ui_queue(self):
         try:
@@ -1060,6 +1141,7 @@ class App(tk.Tk):
             text="Connect in FC passthrough mode first, then "
                  "switch here for motor test.")
         self.status_var.set("Not connected")
+        self._set_board_info("-", "Firmware: -")
 
     def toggle_connect(self):
         if self._connecting:
@@ -1174,6 +1256,11 @@ class App(tk.Tk):
             f"eeprom 0x{self.layout['eeprom_start']:X} shift {self.layout['address_shift']}",
         ]
         self.set_info("\n".join(lines))
+        self._set_board_info(
+            name or f"signature 0x{info['signature']:04X}",
+            f"Firmware v{fw}  ·  bootloader rev "
+            f"{values.get('BOOT_LOADER_REVISION', 0)}  ·  "
+            f"EEPROM layout v{values.get('LAYOUT_REVISION', 0)}")
         self._set_status(f"ESC {esc_idx + 1} read - {name or 'AM32'} "
                          f"firmware v{fw}")
         self.log(f"settings read ({len(buffer)} bytes), firmware v{fw}, "
