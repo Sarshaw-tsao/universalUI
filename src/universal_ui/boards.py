@@ -10,11 +10,17 @@ Sources (internal test use):
 - FRDM-MCXA174: NXP product image
   https://www.nxp.com/document/guide/getting-started-with-frdm-mcxa174
 
-Detection (detect_board): firmware file name first, then the
-bootloader pin_code. Both bench boards share the borrowed 64K
-signature 0x1506, so signature alone cannot tell them apart:
+Detection (detect_board): unique bootloader signature first,
+then firmware file name, then pin_code. The two 64K bench boards
+share the borrowed signature 0x1506, so signature alone cannot
+tell them apart:
 - STM32C5 / NUCLEO-C562RE: file name "STM32C5", pin_code 0x0F (PA15)
 - FRDM-MCXA174: file name contains A174/FRDM, pin_code 0x16 (PB6)
+- FRDM-MCXA153: signature 0x1806 (128K layout, EEPROM 0x1C000),
+  file name contains A153; pin_code 0x12 (PB2) is shared with the
+  MCXA173VFM target, so pin_code alone must not identify it.
+  No embedded photo yet: the panel shows the placeholder until a
+  real FRDM-MCXA153 photo is added (click panel to set one).
 """
 
 BOARDS = {
@@ -23,6 +29,13 @@ BOARDS = {
         "hardware": "MB2213B (STM32C562RET6)",
         "file_name_keys": ("STM32C5", "C562"),
         "pin_code": 0x0F,
+    },
+    "frdm_mcxa153": {
+        "model": "NXP FRDM-MCXA153",
+        "hardware": "FRDM-MCXA153 (MCXA153VLH)",
+        "file_name_keys": ("MCXA153", "A153"),
+        "pin_code": None,  # 0x12 (PB2) shared with MCXA173VFM
+        "signature": 0x1806,
     },
     "frdm_mcxa174": {
         "model": "NXP FRDM-MCXA174",
@@ -33,8 +46,15 @@ BOARDS = {
 }
 
 
-def detect_board(file_name="", pin_code=None):
-    """Return board key or None. File name wins over pin_code."""
+def detect_board(file_name="", pin_code=None, signature=None):
+    """Return board key or None.
+
+    A unique signature wins, then file name over pin_code.
+    """
+    if signature is not None:
+        for key, board in BOARDS.items():
+            if board.get("signature") == signature:
+                return key
     name = (file_name or "").upper()
     if name:
         for key, board in BOARDS.items():

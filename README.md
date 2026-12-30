@@ -14,6 +14,10 @@ SET_ADDRESS/READ/PROG、CRC16、FC 40ms ACK 窗口）。
 
 - **FC passthrough 連線**：USB 連 Betaflight/iNav FC，MSP 握手
   （API/variant/version/board）→ `MSP_SET_4WAY_IF` → 4-way 協定
+- **支援板卡辨識**：NUCLEO-C562RE (MB2213B)、FRDM-MCXA174、
+  FRDM-MCXA153（signature 0x1806、128K、EEPROM 0x1C000、
+  address_shift 2；board panel 顯示型號/硬體，尚無內嵌照片，
+  顯示 placeholder，可點 panel 自選照片）。A153 未上板驗證
 - **ESC 搜尋/Read**：`cmd_DeviceInitFlash` 選 ESC 1–8（顯示編號，4-way channel 為 0-based，ESC 1 = channel 0；Read 會自動掃描全部 channel），讀
   deviceInfo（signature/pin code/protocol version）、devinfo
   struct（magic 0x23，firmware/filename/eeprom 位址）、file name

@@ -290,6 +290,114 @@ class TestFlashSegments(unittest.TestCase):
             esc_mod.flash_segments(client, [(0x3F00, bytes(16))], layout)
 
 
+
+
+class RecordingClient:
+    """Records writes; serves reads from a sparse dict."""
+
+    def __init__(self, devinfo_raw=None):
+        self.writes = []
+        self.mem = {}
+        self.devinfo_raw = devinfo_raw
+
+    def write(self, address, data):
+        self.writes.append((address, bytes(data)))
+        self.mem.setdefault("_chunks", []).append((address, bytes(data)))
+
+    def read(self, address, length):
+        if address == esc_mod.MAGIC_DEVINFO:
+            if self.devinfo_raw is None:
+                raise Exception("no devinfo")
+            return (self.devinfo_raw + bytes(64))[:length]
+        # reconstruct from recorded chunks (protocol addressing)
+        out = bytearray([0xFF] * length)
+        for addr, data in self.mem.get("_chunks", []):
+            # chunk covers protocol addr..addr+len/4; byte offset
+            # of this read start inside the chunk:
+            off = (address - addr) * 4
+            for i, b in enumerate(data):
+                pos = i - off
+                if 0 <= pos < length:
+                    out[pos] = b
+        return bytes(out)
+
+
+class TestMcxa153(unittest.TestCase):
+    """FRDM-MCXA153: signature 0x1806, 128K, EEPROM 0x1C000, shift 2."""
+
+    def test_parse_device_info_1806_both_forms(self):
+        info = esc_mod.parse_device_info(
+            bytes([0x34, 0x37, 0x31, 0x12, 0x18, 0x06, 0x06, 0x03, 0x30]))
+        self.assertEqual(info["signature"], 0x1806)
+        self.assertEqual(info["pin_code"], 0x12)
+        info = esc_mod.parse_device_info(bytes([0x06, 0x18, 0x12, 0x04]))
+        self.assertEqual(info["signature"], 0x1806)
+
+    def test_layout_fallback_by_signature(self):
+        layout = esc_mod.read_devinfo(RecordingClient(), 0x1806)
+        self.assertEqual(layout["eeprom_start"], 0x1C000)
+        self.assertEqual(layout["filename_start"], 0x1BFE0)
+        self.assertEqual(layout["firmware_start"], 0x4000)
+        self.assertEqual(layout["address_shift"], 2)
+        self.assertEqual(layout["flash_size"], 128 * 1024)
+        # Unknown signature keeps the 64K default.
+        layout = esc_mod.read_devinfo(RecordingClient(), 0x1506)
+        self.assertEqual(layout["eeprom_start"], 0xE000)
+
+    def test_write_region_shifted_chunk_addresses(self):
+        client = RecordingClient()
+        esc_mod.write_region(client, 0x7000, bytes(192), address_shift=2)
+        # 128 + 64 byte chunks; protocol address advances 32, not 128.
+        self.assertEqual([(a, len(d)) for a, d in client.writes],
+                         [(0x7000, 128), (0x7020, 64)])
+
+    def test_flash_segments_shifted(self):
+        layout = esc_mod.layout_for_signature(0x1806)
+        client = RecordingClient()
+        app = bytes(range(256)) * 2
+        name = b"FRDM_A153" + bytes(23)
+        esc_mod.flash_segments(
+            client, [(0x1000, app), (0x6FF8, name)], layout,
+            verify=False)
+        self.assertEqual(
+            [(a, len(d)) for a, d in client.writes],
+            [(0x1000, 128), (0x1020, 128), (0x1040, 128),
+             (0x1060, 128), (0x6FF8, 32)])
+        # Real (unshifted) filename address must be refused.
+        with self.assertRaises(esc_mod.EscError):
+            esc_mod.flash_segments(
+                RecordingClient(), [(0x1BFE0, name)], layout)
+
+    def test_hex_segments_converted_by_shift(self):
+        import os
+        import tempfile
+        app = bytes(range(64))
+        name = b"FRDM_A153" + bytes(23)
+        # hex_record only encodes 16-bit addresses; 0x1BFE0 needs
+        # an extended linear address record.
+        lines = []
+        def rec(addr, data):
+            return hex_record(addr & 0xFFFF, data)
+        lines += [rec(0x4000 + i, app[i:i + 16])
+                  for i in range(0, len(app), 16)]
+        ela = bytes([2, 0, 0, 4, 0, 1])
+        lines.append(":" + ela.hex().upper()
+                     + f"{(-sum(ela)) & 0xFF:02X}")
+        lines += [rec(0xBFE0 + i, name[i:i + 16])
+                  for i in range(0, 32, 16)]
+        lines.append(":00000001FF")
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".hex", delete=False) as f:
+            f.write("\n".join(lines))
+            path = f.name
+        try:
+            segments = load_firmware_segments(path, address_shift=2)
+        finally:
+            os.unlink(path)
+        self.assertEqual([(s, len(d)) for s, d in segments],
+                         [(0x1000, 64), (0x6FF8, 32)])
+
+
 if __name__ == "__main__":
     unittest.main()
 

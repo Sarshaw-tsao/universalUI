@@ -1253,7 +1253,7 @@ class App(tk.Tk):
                  else f"interface mode {info['interface_mode']}")
         self.log(f"deviceInfo {data.hex()} signature 0x{info['signature']:04X} "
                  f"pin 0x{info['pin_code']:02X} {proto}")
-        self.layout = esc_mod.read_devinfo(client)
+        self.layout = esc_mod.read_devinfo(client, info["signature"])
         name = ""
         try:
             name = esc_mod.read_file_name(client)
@@ -1279,7 +1279,8 @@ class App(tk.Tk):
             f"eeprom 0x{self.layout['eeprom_start']:X} shift {self.layout['address_shift']}",
         ]
         self.set_info("\n".join(lines))
-        board_key = boards_mod.detect_board(name, info["pin_code"])
+        board_key = boards_mod.detect_board(
+            name, info["pin_code"], info["signature"])
         board = boards_mod.BOARDS.get(board_key, {})
         if board_key:
             self.log(f"board detected: {board['model']} "
@@ -1332,7 +1333,9 @@ class App(tk.Tk):
         if self.layout is None:
             self.read_esc()
         segments = load_firmware_segments(
-            path, bin_base=self.layout["firmware_start"] >> self.layout["address_shift"])
+            path,
+            bin_base=self.layout["firmware_start"] >> self.layout["address_shift"],
+            address_shift=self.layout["address_shift"])
         total = sum(len(d) for _s, d in segments)
         ranges = ", ".join(f"0x{s:X}..0x{s + len(d):X}" for s, d in segments)
         if not messagebox.askyesno(

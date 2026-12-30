@@ -22,7 +22,33 @@ DEFAULT_LAYOUT = {
     "eeprom_start": 0xE000,
     "tune_start": 0xE030,
     "address_shift": 0,
+    "flash_size": 64 * 1024,
 }
+
+# Layouts keyed by bootloader signature, used when the devinfo
+# struct cannot be read. FRDM-MCXA153 (2026-12-30): 128K flash,
+# app at 0x4000, file-name record 0x1BFE0, EEPROM/settings
+# 0x1C000, ADDRESS_SHIFT 2 (protocol address = real >> 2, so the
+# 16-bit SET_ADDRESS field reaches past 64K).
+KNOWN_LAYOUTS = {
+    0x1806: {
+        "firmware_start": 0x4000,
+        "filename_start": 0x1BFE0,
+        "eeprom_start": 0x1C000,
+        "tune_start": 0x1C030,
+        "address_shift": 2,
+        "flash_size": 128 * 1024,
+    },
+}
+
+
+def layout_for_signature(signature):
+    """Known layout for a signature, or the 64K default."""
+    known = KNOWN_LAYOUTS.get(signature)
+    if known is not None:
+        return dict(known,
+                    source=f"known-signature-0x{signature:04X}")
+    return dict(DEFAULT_LAYOUT, source="default-64k")
 
 
 class EscError(Exception):
@@ -66,20 +92,27 @@ def parse_device_info(data: bytes) -> dict:
     raise EscError(f"not an AM32/BLHeli deviceInfo: {data.hex()}")
 
 
-def read_devinfo(client) -> dict:
+def read_devinfo(client, signature=None) -> dict:
     """Read the devinfo struct via magic address 0x23 (protocol v3+).
 
-    Falls back to the 64K default layout if the bootloader is older.
+    Falls back to the known layout for `signature` (e.g. 0x1806
+    FRDM-MCXA153 128K/EEPROM 0x1C000), else the 64K default, if
+    the bootloader is older or devinfo cannot be read. Without
+    the signature an FRDM-MCXA153 would silently get the 64K
+    layout and settings/flashing would target 0xE000.
     """
+    fallback = layout_for_signature(signature)
     try:
         raw = client.read(MAGIC_DEVINFO, 64)
     except Exception:
-        return dict(DEFAULT_LAYOUT, source="default-64k (devinfo read failed)")
+        return dict(fallback,
+                    source=f"{fallback['source']} (devinfo read failed)")
     if len(raw) < 27:
-        return dict(DEFAULT_LAYOUT, source="default-64k (short devinfo)")
+        return dict(fallback, source=f"{fallback['source']} (short devinfo)")
     magic1, magic2 = struct.unpack_from("<II", raw, 0)
     if magic1 != DEVINFO_MAGIC1 or magic2 != DEVINFO_MAGIC2:
-        return dict(DEFAULT_LAYOUT, source="default-64k (magic mismatch)")
+        return dict(fallback,
+                    source=f"{fallback['source']} (magic mismatch)")
     info = parse_device_info(raw[8:17])
     length, shift = raw[17], raw[18]
     fw, filename, eeprom, tune = struct.unpack_from("<HHHH", raw, 19)
@@ -92,6 +125,9 @@ def read_devinfo(client) -> dict:
         "tune_start": tune << shift,
         "source": "devinfo",
     })
+    known = KNOWN_LAYOUTS.get(info["signature"])
+    if known is not None:
+        info["flash_size"] = known["flash_size"]
     return info
 
 
@@ -127,7 +163,8 @@ def write_settings(client, data: bytes, progress=None, layout=None,
         layout = read_devinfo(client)
     base = layout["eeprom_start"] >> layout["address_shift"]
     data = bytes(data[:192])
-    write_region(client, base, data, progress)
+    write_region(client, base, data, progress,
+                 address_shift=layout["address_shift"])
     if not verify:
         return data
     back = read_region(client, base, len(data))
@@ -144,11 +181,20 @@ def write_settings(client, data: bytes, progress=None, layout=None,
 
 
 def write_region(client, address: int, data: bytes, progress=None,
-                 chunk_size: int = 128):
+                 chunk_size: int = 128, address_shift: int = 0):
+    """Write data in chunk_size pieces at a protocol address.
+
+    128-byte chunks match the MCXA program page. With
+    address_shift (FRDM-MCXA153: 2) the protocol address is
+    real >> shift, so each 128-byte chunk advances the protocol
+    address by 128 >> shift = 32, not by 128 -- advancing by the
+    byte count would land every chunk after the first 4x too far
+    (settings chunk 2 at EEPROM+512 instead of EEPROM+128).
+    """
     done = 0
     while done < len(data):
         chunk = data[done:done + chunk_size]
-        client.write(address + done, chunk)
+        client.write(address + (done >> address_shift), chunk)
         done += len(chunk)
         if progress:
             progress(done, len(data))
@@ -175,42 +221,51 @@ def flash_segments(client, segments, layout: dict,
     shifted if the layout uses address_shift).
     """
     shift = layout["address_shift"]
-    fw_start = layout["firmware_start"] >> shift
-    filename_start = layout["filename_start"] >> shift
-    eeprom_start = layout["eeprom_start"] >> shift
+    # Safety checks in real flash addresses: segment starts are
+    # protocol addresses (real >> shift) but lengths are bytes,
+    # so start+len mixes units when shift != 0 -- the 32-byte
+    # file-name record at protocol 0x6FF8 (real 0x1BFE0) would
+    # "end" at 0x7018, past EEPROM protocol 0x7000, and be
+    # refused. Convert the start back to real, then add bytes.
+    fw_start = layout["firmware_start"]
+    filename_start = layout["filename_start"]
+    eeprom_start = layout["eeprom_start"]
     segments = sorted(segments)
     if not segments:
         raise EscError("no firmware segments to flash")
     total = 0
     for start, data in segments:
-        end = start + len(data)
+        real_start = start << shift
+        end = real_start + len(data)
         if not data:
-            raise EscError(f"empty firmware segment at 0x{start:X}")
-        if start < fw_start:
-            raise EscError(f"firmware starts 0x{start:X}, below app start "
-                           f"0x{fw_start:X} (would overwrite bootloader)")
+            raise EscError(f"empty firmware segment at 0x{real_start:X}")
+        if real_start < fw_start:
+            raise EscError(f"firmware starts 0x{real_start:X}, below app "
+                           f"start 0x{fw_start:X} (would overwrite "
+                           "bootloader)")
         if end > eeprom_start:
             raise EscError(f"firmware ends 0x{end:X}, past EEPROM/settings "
                            f"area 0x{eeprom_start:X}")
-        if start < filename_start < end:
-            raise EscError(f"firmware segment 0x{start:X}..0x{end:X} "
+        if real_start < filename_start < end:
+            raise EscError(f"firmware segment 0x{real_start:X}..0x{end:X} "
                            f"straddles file-name area 0x{filename_start:X}; "
                            "app and file-name record must be separate "
                            "segments (use the .hex, not a merged .bin)")
         total += len(data)
     done = 0
     for start, data in segments:
-        kind = ("file-name record" if start >= filename_start
+        real_start = start << shift
+        kind = ("file-name record" if real_start >= filename_start
                 else "firmware")
         log(f"flashing {kind}: {len(data)} bytes at "
-            f"0x{start:X}..0x{start + len(data):X}")
+            f"0x{real_start:X}..0x{real_start + len(data):X}")
         base = done
 
         def _prog(d, _t, base=base):
             if progress:
                 progress(base + d, total)
 
-        write_region(client, start, data, _prog)
+        write_region(client, start, data, _prog, address_shift=shift)
         done += len(data)
     if verify:
         log("verifying...")
@@ -220,7 +275,7 @@ def flash_segments(client, segments, layout: dict,
                 for i, (a, b) in enumerate(zip(back, data)):
                     if a != b:
                         raise EscError(
-                            f"verify mismatch at 0x{start + i:X}: "
+                            f"verify mismatch at 0x{(start << shift) + i:X}: "
                             f"wrote 0x{b:02X} read 0x{a:02X}")
                 raise EscError("verify length mismatch")
         log("verify OK")

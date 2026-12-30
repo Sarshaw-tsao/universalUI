@@ -63,14 +63,16 @@ def main(argv=None):
     client = connect(args.port, args.mode)
     try:
         data = client.init_flash(args.esc)
-        print("deviceInfo", data.hex(), esc_mod.parse_device_info(data))
-        layout = esc_mod.read_devinfo(client)
+        info = esc_mod.parse_device_info(data)
+        print("deviceInfo", data.hex(), info)
+        layout = esc_mod.read_devinfo(client, info["signature"])
         print("layout", layout)
         print("file name", esc_mod.read_file_name(client))
         if args.cmd == "flash":
             segments = load_firmware_segments(
                 args.file,
-                bin_base=layout["firmware_start"] >> layout["address_shift"])
+                bin_base=layout["firmware_start"] >> layout["address_shift"],
+                address_shift=layout["address_shift"])
             esc_mod.flash_segments(
                 client, segments, layout,
                 progress=lambda d, t: print(f"\r{d}/{t}", end=""),

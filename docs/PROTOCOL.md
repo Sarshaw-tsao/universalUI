@@ -75,6 +75,13 @@ firmware_start/filename_start/eeprom_start/tune_start（LE u16，
 
 64K 原生 layout：app 0x4000、file name 0xDFE0、EEPROM 0xE000。
 
+FRDM-MCXA153（signature 0x1806，pin 0x12/PB2，2026-12-30 加入，
+未上板驗證）：128K layout，app 0x4000、file name 0x1BFE0、
+EEPROM 0x1C000、address_shift 2（protocol address = real >> 2）。
+devinfo 讀不到時依 signature 用此 layout，不退回 64K。寫入
+128-byte 分段，protocol address 每段 +32；HEX 的 real address
+載入時 >>2 轉 protocol address。
+
 ## Settings / tune (EEPROM block, 192 bytes)
 
 Mirrors official am32-configurator `src/eeprom.ts` + firmware

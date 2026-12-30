@@ -58,12 +58,20 @@ def image_to_segments(image: dict) -> list:
     return [(start, bytes(data)) for start, data in segments]
 
 
-def load_firmware_segments(path: str, bin_base: int = 0x4000) -> list:
+def load_firmware_segments(path: str, bin_base: int = 0x4000,
+                           address_shift: int = 0) -> list:
     """Return [(start_address, bytes)] sparse segments to flash.
 
     .hex/.ihx parsed as Intel HEX (segments preserved, flash base
     0x08000000 stripped to protocol offsets); anything else treated
     as raw binary loaded at bin_base as a single segment.
+
+    Segment addresses are protocol addresses. With address_shift
+    (FRDM-MCXA153: 2) HEX record addresses are real flash
+    addresses and are converted (app 0x4000 -> 0x1000, file-name
+    record 0x1BFE0 -> 0x6FF8); bin_base must already be a
+    protocol address. Without the conversion a 128K hex is
+    rejected as past the EEPROM area (0x1BFE0 > 0x7000).
     """
     with open(path, "rb") as f:
         raw = f.read()
@@ -71,7 +79,17 @@ def load_firmware_segments(path: str, bin_base: int = 0x4000) -> list:
         image = parse_intel_hex(raw.decode("ascii", "strict"))
         if min(image) >= 0x08000000:
             image = {a - 0x08000000: b for a, b in image.items()}
-        return image_to_segments(image)
+        segments = image_to_segments(image)
+        if address_shift:
+            converted = []
+            for start, data in segments:
+                if start & ((1 << address_shift) - 1):
+                    raise HexError(
+                        f"segment at 0x{start:X} not aligned to "
+                        f"address_shift {address_shift}")
+                converted.append((start >> address_shift, data))
+            segments = converted
+        return segments
     if not raw:
         raise HexError("empty firmware file")
     return [(bin_base, raw)]
