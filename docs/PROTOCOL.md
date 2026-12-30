@@ -107,3 +107,21 @@ Tune format (Bluejay, via bluejay-rtttl-parse): header
 (Temp4, Temp3) pairs; Temp3 = round(1e6/(freq*24.72) - 399.3/24.72),
 Temp4 = pulse count; Temp3=0 is a pause of Temp4 ms. Cleared
 tune = 128 x 0xFF (default beeps).
+
+
+## Ed25519 signed app trailer (bootloader 12b08c0a)
+
+128-byte trailer appended to the app bin, little-endian:
+magic "AP32", u16 format_version=1, u16 hw_id (0xA153 =
+FRDM-MCXA153), u32 fw_version, u32 image_len (app without
+trailer), 32B sha256(app), 64B Ed25519 signature over the
+first 48 bytes, 16B reserved (byte 0 = key_id). The A153
+bootloader (signature 0x1806, BL_ED25519_VERIFY=1 default)
+scans the app area for the trailer before jump and refuses to
+jump on missing/invalid signature, staying in the bootloader
+for reflash. universalUI verifies before flashing
+(src/universal_ui/ed25519.py, verify-only; signing is offline
+via tools/sign_app.py, private key never in the configurator)
+and warns on unsigned/invalid images; CLI flash refuses unless
+--allow-unsigned. Embedded public key is the current DEV key;
+override with --pubkey-header/--pubkey-hex after key rotation.
