@@ -56,13 +56,14 @@ class DetectBoardTests(unittest.TestCase):
     def test_photos_are_png(self):
         for key in boards.BOARDS:
             photo = boards.board_photo_png_base64(key)
-            if photo is None:
-                continue  # panel placeholder until a real photo is added
+            self.assertIsNotNone(photo, key)
             raw = base64.b64decode(photo)
             self.assertTrue(raw.startswith(b"\x89PNG"), key)
 
-    def test_mcxa153_has_no_embedded_photo_yet(self):
-        self.assertIsNone(boards.board_photo_png_base64("frdm_mcxa153"))
+    def test_mcxa153_has_embedded_photo(self):
+        photo = boards.board_photo_png_base64("frdm_mcxa153")
+        self.assertIsNotNone(photo)
+        self.assertTrue(base64.b64decode(photo).startswith(b"\x89PNG"))
 
     def test_board_identity_fields(self):
         self.assertIn("MB2213B",
