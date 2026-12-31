@@ -94,14 +94,28 @@ class TestSegments(unittest.TestCase):
         r = ed.inspect_segments(segments, self.layout, 0x1806,
                                 TEST_PUBKEY)
         self.assertEqual(r["status"], "signed")
-        self.assertTrue(r["requires_signature"])
+        # Enforcement default OFF (2026-12-31): nothing required.
+        self.assertFalse(r["requires_signature"])
         self.assertEqual(r["warnings"], [])
 
-    def test_unsigned_segments_warn_will_not_start(self):
+    def test_unsigned_segments_no_warning_by_default(self):
         segments = [(self.base, APP + bytes(200))]
         r = ed.inspect_segments(segments, self.layout, 0x1806,
                                 TEST_PUBKEY)
         self.assertEqual(r["status"], "unsigned")
+        self.assertFalse(r["requires_signature"])
+        self.assertEqual(r["warnings"], [])
+
+    def test_unsigned_segments_warn_when_enforced(self):
+        segments = [(self.base, APP + bytes(200))]
+        old = ed.ENFORCE_SIGNATURE
+        ed.ENFORCE_SIGNATURE = True
+        try:
+            r = ed.inspect_segments(segments, self.layout, 0x1806,
+                                    TEST_PUBKEY)
+        finally:
+            ed.ENFORCE_SIGNATURE = old
+        self.assertTrue(r["requires_signature"])
         self.assertTrue(any("will NOT start" in w
                             for w in r["warnings"]))
 

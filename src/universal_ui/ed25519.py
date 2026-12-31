@@ -15,11 +15,12 @@ Trailer layout (128 bytes, little-endian), appended to the app bin:
   48  64B Ed25519 signature over the first 48 trailer bytes
   112 16B reserved       (byte 0 = key_id, rest zero)
 
-The A153 bootloader (BL_ED25519_VERIFY=1 by default) scans the app
-area for this trailer before jump() and refuses to jump when it is
-missing or invalid, so flashing an unsigned app to signature
-0x1806 leaves the ESC in the bootloader. Flashing still works
-(recovery path); the warning is about the app not starting.
+Signature enforcement is OFF by default (KKo decision
+2026-12-31: encryption research results not used for now; the
+A153 bootloader defaults BL_ED25519_VERIFY=0, unsigned apps
+start). Code is retained: set ENFORCE_SIGNATURE=True here and
+BL_ED25519_VERIFY=1 in the bootloader to re-enable warnings /
+CLI refusal. Explicit verify-firmware still checks on request.
 
 Pure stdlib (RFC 8032 math, verify only), same as sign_app.py.
 GPL-3.0-or-later, same as AM32. Signing/locking a consumer
@@ -35,8 +36,11 @@ TRAILER_LEN = 128
 HEADER_LEN = 48
 FORMAT_VERSION = 1
 
+# Default OFF: no signature warning/refusal in GUI or CLI flash.
+ENFORCE_SIGNATURE = False
+
 # Bootloader signature -> expected trailer hw_id, for bootloaders
-# that verify Ed25519 by default. FRDM-MCXA153: signature 0x1806.
+# that can verify Ed25519. FRDM-MCXA153: signature 0x1806.
 SIGNATURE_HW_ID = {
     0x1806: 0xA153,
 }
@@ -239,15 +243,17 @@ def inspect_segments(segments, layout, signature=None,
                      pubkey: bytes = DEV_PUBKEY) -> dict:
     """inspect_signed_image over flash segments + target warnings.
 
-    When the target bootloader verifies Ed25519 by default
-    (signature in SIGNATURE_HW_ID) and the image is unsigned or
-    invalid, warnings state plainly that the app will not start.
+    Only when ENFORCE_SIGNATURE is on and the target bootloader
+    verifies Ed25519 (signature in SIGNATURE_HW_ID) does an
+    unsigned/invalid image warn that the app will not start.
+    Default off: status is reported, nothing is blocked.
     """
     expected_hw_id = SIGNATURE_HW_ID.get(signature)
     image = app_image_from_segments(segments, layout)
     report = inspect_signed_image(image, pubkey, expected_hw_id)
     report["expected_hw_id"] = expected_hw_id
-    report["requires_signature"] = expected_hw_id is not None
+    report["requires_signature"] = (ENFORCE_SIGNATURE
+                                    and expected_hw_id is not None)
     if report["requires_signature"] and report["status"] != "signed":
         report["warnings"].append(
             f"WARNING: signature 0x{signature:04X} bootloader "
@@ -257,7 +263,7 @@ def inspect_segments(segments, layout, signature=None,
             "stays in the bootloader. Sign offline with "
             "tools/sign_app.py, or flash anyway only for recovery/"
             "bring-up with verification disabled in the bootloader.")
-    elif report["status"] == "signed" and not report["requires_signature"]:
+    elif report["status"] == "signed" and expected_hw_id is None:
         report["warnings"].append(
             "signed image (AP32 trailer) flashed to a bootloader "
             "with no known Ed25519 check; trailer bytes are inert "

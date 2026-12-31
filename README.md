@@ -95,12 +95,12 @@ py -m universal_ui verify-firmware --signature 0x1806 app_signed.bin
 ```
 
 Ed25519 簽章 app（bootloader 12b08c0a 同步，2026-12-31）：
-FRDM-MCXA153（signature 0x1806）bootloader 預設驗證 app 尾端
-128B AP32 trailer（hw_id 0xA153、fw_version、sha256、Ed25519
-簽章），未簽章/簽章錯誤不跳轉、停在 bootloader。universalUI
-只做 trailer 辨識與 verify（GUI Flash 對話框與 CLI 都會顯示
-signed/unsigned/invalid，未簽章警告 app 不會啟動；CLI flash
-預設拒絕，需 `--allow-unsigned` 才刷）。簽章在離線端用
+**預設停用**（KKo 2026-12-31 決定先不使用加密研究成果）：
+bootloader `BL_ED25519_VERIFY=0`、universalUI
+`ENFORCE_SIGNATURE=False`，未簽章 app 正常啟動，GUI/CLI 不
+警告不拒絕。程式碼保留，兩邊同時開啟即恢復驗證（128B AP32
+trailer、hw_id 0xA153、fw_version、sha256、Ed25519 簽章；
+`verify-firmware` 明確呼叫仍可檢查）。簽章在離線端用
 bootloader repo 的 `tools/sign_app.py`，私鑰不進本工具。
 內嵌公鑰目前是 DEV key，量產換 key 後用
 `--pubkey-header bl_pubkey.h` 或 `--pubkey-hex` 指定。

@@ -1342,10 +1342,10 @@ class App(tk.Tk):
             address_shift=self.layout["address_shift"])
         total = sum(len(d) for _s, d in segments)
         ranges = ", ".join(f"0x{s:X}..0x{s + len(d):X}" for s, d in segments)
-        # Ed25519 trailer recognition + verify (bootloader
-        # 12b08c0a): signed images flash as-is; unsigned/invalid
-        # on a verifying bootloader (0x1806) warns that the app
-        # will not start. Verify-only, no private key here.
+        # Ed25519 trailer recognition (bootloader 12b08c0a).
+        # Enforcement default OFF (2026-12-31): status logged,
+        # no warning/block unless ENFORCE_SIGNATURE is enabled.
+        # Verify-only, no private key here.
         report = ed_mod.inspect_segments(
             segments, self.layout, getattr(self, "signature", None))
         self.log(ed_mod.format_report(report))

@@ -89,9 +89,9 @@ def main(argv=None):
             sp.add_argument("file")
         if name == "flash":
             sp.add_argument("--allow-unsigned", action="store_true",
-                            help="flash even if the target bootloader "
-                                 "verifies Ed25519 and the image is "
-                                 "unsigned/invalid (app will not start)")
+                            help="only relevant if signature "
+                                 "enforcement is enabled "
+                                 "(ENFORCE_SIGNATURE, default off)")
             sp.add_argument("--pubkey-header",
                             help="bl_pubkey.h to verify against "
                                  "(default: embedded DEV key)")
