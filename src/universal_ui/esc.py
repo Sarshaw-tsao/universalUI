@@ -216,6 +216,7 @@ def write_region(client, address: int, data: bytes, progress=None,
         address -= pad >> address_shift
         real_start -= pad
     done = 0
+    sector_retries = {}
     while done < len(data):
         real = real_start + done
         room = chunk_size - (real % chunk_size)
@@ -240,6 +241,25 @@ def write_region(client, address: int, data: bytes, progress=None,
             except Exception:
                 back = None
             if back != chunk:
+                # Bench 2026-12-31 round 2: aligned chunks, write
+                # failed at real 0x6080 (second chunk of sector
+                # 0x6000), green ACK latch, readback mismatch.
+                # The sector-start chunk apparently did not leave
+                # the sector erased (erase missed/timed out on
+                # the FC retry path), so programming over old
+                # data fails verify. Recover by rewinding to the
+                # sector start within this data and rewriting the
+                # sector: the sector-start chunk re-triggers the
+                # bootloader erase, then chunks rewrite in order.
+                # Max 2 rewinds per sector, then report as before.
+                sector = real // 0x2000
+                sector_start_done = sector * 0x2000 - real_start
+                if (0 <= sector_start_done <= done
+                        and sector_retries.get(sector, 0) < 2):
+                    sector_retries[sector] = \
+                        sector_retries.get(sector, 0) + 1
+                    done = sector_start_done
+                    continue
                 raise EscError(
                     f"write failed at protocol address 0x{addr:X} "
                     f"(real 0x{addr << address_shift:X}), "
