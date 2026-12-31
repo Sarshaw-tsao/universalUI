@@ -5,13 +5,11 @@ Examples (Windows):
   python -m universal_ui read  --port COM5 --mode fc --esc 0
   python -m universal_ui flash --port COM5 --mode fc --esc 0 firmware.hex
   python -m universal_ui read  --port COM6 --mode direct
-  python -m universal_ui verify-firmware app_signed.bin
 """
 
 import argparse
 import sys
 
-from . import ed25519 as ed_mod
 from . import esc as esc_mod
 from . import settings as settings_mod
 from .direct import DirectClient
@@ -35,42 +33,6 @@ def connect(port, mode):
     return DirectClient(transport, print)
 
 
-def resolve_pubkey(args):
-    if getattr(args, "pubkey_hex", None):
-        pub = bytes.fromhex(args.pubkey_hex)
-        if len(pub) != 32:
-            raise SystemExit("--pubkey-hex must be 32 bytes")
-        return pub
-    if getattr(args, "pubkey_header", None):
-        return ed_mod.read_pubkey_header(args.pubkey_header)
-    return ed_mod.DEV_PUBKEY
-
-
-def verify_firmware(args):
-    """Offline trailer recognition + Ed25519 verify (no ESC)."""
-    pub = resolve_pubkey(args)
-    if args.file.lower().endswith((".hex", ".ihx")):
-        layout = esc_mod.layout_for_signature(args.signature)
-        segments = load_firmware_segments(
-            args.file,
-            bin_base=layout["firmware_start"] >> layout["address_shift"],
-            address_shift=layout["address_shift"])
-        report = ed_mod.inspect_segments(
-            segments, layout, args.signature, pub)
-    else:
-        with open(args.file, "rb") as f:
-            data = f.read()
-        expected = ed_mod.SIGNATURE_HW_ID.get(args.signature)
-        report = ed_mod.inspect_signed_image(data, pub, expected)
-        report["requires_signature"] = expected is not None
-        if report["requires_signature"] and report["status"] != "signed":
-            report["warnings"].append(
-                "WARNING: target bootloader verifies Ed25519; "
-                "this image will NOT start after flashing")
-    print(ed_mod.format_report(report))
-    return 0 if report["status"] == "signed" else 1
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(
         prog="aeroprobing-inc",
@@ -87,30 +49,7 @@ def main(argv=None):
             sp.add_argument("file")
         if name == "backup":
             sp.add_argument("file")
-        if name == "flash":
-            sp.add_argument("--allow-unsigned", action="store_true",
-                            help="only relevant if signature "
-                                 "enforcement is enabled "
-                                 "(ENFORCE_SIGNATURE, default off)")
-            sp.add_argument("--pubkey-header",
-                            help="bl_pubkey.h to verify against "
-                                 "(default: embedded DEV key)")
-            sp.add_argument("--pubkey-hex",
-                            help="32-byte public key hex to verify "
-                                 "against (overrides --pubkey-header)")
-    vf = sub.add_parser(
-        "verify-firmware",
-        help="offline Ed25519 trailer check on a signed .bin/.hex")
-    vf.add_argument("file")
-    vf.add_argument("--signature", type=lambda x: int(x, 0),
-                    help="target bootloader signature, e.g. 0x1806 "
-                         "(default: infer hw_id check only)")
-    vf.add_argument("--pubkey-header")
-    vf.add_argument("--pubkey-hex")
     args = p.parse_args(argv)
-
-    if args.cmd == "verify-firmware":
-        return verify_firmware(args)
 
     if args.cmd in (None, "gui"):
         from .app import main as gui_main
@@ -134,18 +73,6 @@ def main(argv=None):
                 args.file,
                 bin_base=layout["firmware_start"] >> layout["address_shift"],
                 address_shift=layout["address_shift"])
-            report = ed_mod.inspect_segments(
-                segments, layout, info["signature"],
-                resolve_pubkey(args))
-            print(ed_mod.format_report(report))
-            if (report["requires_signature"]
-                    and report["status"] != "signed"
-                    and not args.allow_unsigned):
-                print("refusing to flash: unsigned/invalid image "
-                      "on an Ed25519-verifying bootloader; sign "
-                      "offline with tools/sign_app.py or pass "
-                      "--allow-unsigned for recovery/bring-up")
-                return 1
             esc_mod.flash_segments(
                 client, segments, layout,
                 progress=lambda d, t: print(f"\r{d}/{t}", end=""),

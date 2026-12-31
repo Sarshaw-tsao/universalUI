@@ -17,7 +17,6 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import boards as boards_mod
-from . import ed25519 as ed_mod
 from . import esc as esc_mod
 from . import motors as motors_mod
 from . import settings as settings_mod
@@ -41,7 +40,6 @@ class App(tk.Tk):
         self.client = None
         self.transport = None
         self.layout = None
-        self.signature = None
         self.esc_count = 0
         self.settings_buffer = None   # 192 bytes as read off the ESC
         self.settings_values = {}
@@ -1154,7 +1152,6 @@ class App(tk.Tk):
         self.fc_link = None
         self.motor_session = None
         self.layout = None
-        self.signature = None
         self.settings_buffer = None
         self.connect_btn.configure(text="Connect", state="normal")
         self.motor_safety_var.set(False)
@@ -1256,7 +1253,6 @@ class App(tk.Tk):
                  else f"interface mode {info['interface_mode']}")
         self.log(f"deviceInfo {data.hex()} signature 0x{info['signature']:04X} "
                  f"pin 0x{info['pin_code']:02X} {proto}")
-        self.signature = info["signature"]
         self.layout = esc_mod.read_devinfo(client, info["signature"])
         name = ""
         try:
@@ -1342,26 +1338,10 @@ class App(tk.Tk):
             address_shift=self.layout["address_shift"])
         total = sum(len(d) for _s, d in segments)
         ranges = ", ".join(f"0x{s:X}..0x{s + len(d):X}" for s, d in segments)
-        # Ed25519 trailer recognition (bootloader 12b08c0a).
-        # Enforcement default OFF (2026-12-31): status logged,
-        # no warning/block unless ENFORCE_SIGNATURE is enabled.
-        # Verify-only, no private key here.
-        report = ed_mod.inspect_segments(
-            segments, self.layout, getattr(self, "signature", None))
-        self.log(ed_mod.format_report(report))
-        warn = ""
-        if report["requires_signature"] and report["status"] != "signed":
-            warn = ("\n\nWARNING: this bootloader verifies Ed25519 "
-                    "and the image is " + report["status"] +
-                    "; the app will NOT start after flashing "
-                    "(ESC stays in bootloader). Flash anyway only "
-                    "for recovery/bring-up.")
         if not messagebox.askyesno(
                 "Flash firmware",
                 f"Flash {total} bytes ({ranges}) to ESC {self.esc_var.get()}?\n"
-                + ed_mod.format_report(report) + warn +
-                "\nProps off / motor power as required. "
-                "This overwrites app firmware."):
+                "Props off / motor power as required. This overwrites app firmware."):
             return
         # Re-init the selected ESC right before flashing.
         client.init_flash(self._esc_index())
