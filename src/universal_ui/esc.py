@@ -191,9 +191,37 @@ def write_region(client, address: int, data: bytes, progress=None,
     byte count would land every chunk after the first 4x too far
     (settings chunk 2 at EEPROM+512 instead of EEPROM+128).
     """
+    # Alignment (2026-12-31 A153 reflash stuck at real 0x6090):
+    # chunks taken straight from the segment start need not be
+    # page/sector aligned (0x6090 => chunks at ...0x5F90,
+    # 0x6010, 0x6090), so no chunk ever starts at a sector
+    # boundary and the bootloader's erase-on-sector-start
+    # never fires. First flash onto blank flash works; reflash
+    # programs over old data and verify fails at the first
+    # changed chunk. Pad the start down to a 128-byte page
+    # boundary with 0xFF (segment at 0x4010 -> first chunk at
+    # 0x4000, which is also the sector start, so erase fires;
+    # the file-name record at 0x1BFE0 is already page-aligned,
+    # no pad, its sector is not erased) and split chunks at
+    # 8K sector boundaries so every spanned sector gets a
+    # chunk starting exactly at its first address.
+    real_start = address << address_shift
+    pad = real_start % chunk_size
+    # Only pad when it lands exactly on a sector start (the
+    # erase trigger). Padding the file-name record at 0x1BFE0
+    # down to 0x1BF80 would program 0xFF over app tail bytes
+    # and fail bootloader verify.
+    if pad and (real_start - pad) % 0x2000 == 0:
+        data = b"\xff" * pad + data
+        address -= pad >> address_shift
+        real_start -= pad
     done = 0
     while done < len(data):
-        chunk = data[done:done + chunk_size]
+        real = real_start + done
+        room = chunk_size - (real % chunk_size)
+        sector_room = 0x2000 - (real % 0x2000)
+        n = min(chunk_size, room, sector_room, len(data) - done)
+        chunk = data[done:done + n]
         addr = address + (done >> address_shift)
         try:
             client.write(addr, chunk)
